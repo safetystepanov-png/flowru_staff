@@ -807,21 +807,6 @@ class _StaffEstablishmentsScreenState extends State<StaffEstablishmentsScreen>
                   children: [
                     _stagger(index: 0, child: _header()),
                     const SizedBox(height: 18),
-                    TextButton.icon(
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const DeliveryWorkScreen(),
-                        ),
-                      ),
-                      icon: const Icon(
-                        Icons.delivery_dining_rounded,
-                        color: Colors.white,
-                      ),
-                      label: const Text(
-                        'Работаю курьером',
-                        style: TextStyle(color: Colors.white),
-                      ),
-                    ),
                     _stagger(index: 1, child: _promoBanner()),
                     const SizedBox(height: 16),
                     _content(),

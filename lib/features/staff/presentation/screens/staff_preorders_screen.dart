@@ -3,7 +3,8 @@ import '../../../push/data/staff_cancellation_alerts.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'staff_order_countdown.dart';
+import 'staff_ticket_logic.dart';
+import 'staff_queue_ui.dart';
 import '../../../../flowru_future_ui.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -45,8 +46,19 @@ class StaffPreordersScreen extends StatefulWidget {
   State<StaffPreordersScreen> createState() => _StaffPreordersScreenState();
 }
 
-class _StaffPreordersScreenState extends State<StaffPreordersScreen>
-    with SingleTickerProviderStateMixin {
+class _StaffPreordersScreenState extends State<StaffPreordersScreen> with SingleTickerProviderStateMixin {
+  late final AnimationController _stripe = AnimationController(vsync: this, duration: const Duration(seconds: 5));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) || !TickerMode.of(context)) {
+      _stripe.stop();
+    } else if (!_stripe.isAnimating) {
+      _stripe.repeat();
+    }
+  }
+
   // FLOWRU_PREORDERS_CYRILLIC_FIX_V1_20260914
   // FLOWRU_PREORDERS_FLAT_V2_20260914
   // FLOWRU_STAFF_PREORDERS_V2_20260818
@@ -58,6 +70,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
   List<_PreorderItem> _items = [];
 
   // FLOWRU_STAFF_PREORDER_AVAILABILITY_UI_V1_20260908
+  QueueStage? _filter;
   int _preorderSection = 0;
   bool _catalogLoading = false;
   bool _catalogLoaded = false;
@@ -72,7 +85,10 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
 
   // FLOWRU_AVAILABILITY_PREMIUM_V2_20260909
 
-  late final AnimationController _motion;
+
+  Timer? _clockTicker;
+  DateTime? _ordersSynced;
+  bool _pollFailed=false;
   Timer? _urgencyTicker;
   StreamSubscription<RemoteMessage>? _cancelSubscription;
   Set<String> _rememberedActive = {};
@@ -81,16 +97,11 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
   @override
   void initState() {
     super.initState();
-    _motion = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1100),
-    )..repeat(reverse: true);
-
-    _urgencyTicker = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (mounted) {
-        setState(() {});
-        if (timer.tick % 20 == 0 && !_updating) _load(silent: true);
-      }
+    _clockTicker = Timer.periodic(const Duration(seconds:5), (_) {
+      if(mounted && _items.any((o)=>o.status=='in_work'||o.status=='new'||o.status=='ready')) setState((){});
+    });
+    _urgencyTicker = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (mounted && !_updating) _load(silent: true);
     });
 
     if (Firebase.apps.isNotEmpty) {
@@ -106,8 +117,10 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
   @override
   void dispose() {
     _cancelSubscription?.cancel();
+    _stripe.dispose();
+    _clockTicker?.cancel();
     _urgencyTicker?.cancel();
-    _motion.dispose();
+
     super.dispose();
   }
 
@@ -349,13 +362,13 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
         '${AppConfig.baseUrl}/api/v1/staff/preorders?establishment_id=${widget.establishmentId}&limit=100',
       );
 
-      var response = await http.get(uri, headers: await _headers());
+      var response = await http.get(uri, headers: await _headers()).timeout(const Duration(seconds:15));
 
       if (response.statusCode == 401 || response.statusCode == 403) {
         response = await http.get(
           uri,
           headers: await _headers(forceRefresh: true),
-        );
+        ).timeout(const Duration(seconds:15));
       }
 
       if (response.statusCode != 200) {
@@ -436,6 +449,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
 
       if (!mounted) return;
       setState(() {
+        _ordersSynced=DateTime.now(); _pollFailed=false;
         _items = rawItems
             .map(
               (e) => _PreorderItem.fromJson((e as Map).cast<String, dynamic>()),
@@ -446,6 +460,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
     } catch (e) {
       if (!mounted) return;
       setState(() {
+        _pollFailed=true;
         final message = e.toString().replaceFirst('Exception: ', '').trim();
         _loading = false;
         if (!silent)
@@ -1075,9 +1090,9 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
   String _statusText(String status) {
     switch (status) {
       case 'new':
-        return 'Ожидает принятия';
+        return 'Принять заказ';
       case 'in_work':
-        return 'В работе';
+        return 'Готовится';
       case 'ready':
         return 'Готов';
       case 'completed':
@@ -1094,13 +1109,13 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
   Color _statusColor(String status) {
     switch (status) {
       case 'new':
-        return _orange;
+        return const Color(0xFFAF325F);
       case 'in_work':
-        return _blue;
+        return const Color(0xFF6042AE);
       case 'ready':
-        return _green;
+        return const Color(0xFF00686D);
       case 'completed':
-        return _green;
+        return QueueStage.issued.ink;
       case 'cancelled':
         return _red;
       case 'expired':
@@ -1433,53 +1448,9 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
     );
   }
 
-  Widget _heroCard() {
-    Widget metric(String title, int count, Color color) => Expanded(
-      child: FutureGlass(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-        tint: color.withOpacity(.15),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '$count',
-              style: TextStyle(
-                color: color,
-                fontSize: 25,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-            const SizedBox(height: 3),
-            Text(
-              title,
-              style: const TextStyle(color: futureSoft, fontSize: 11),
-            ),
-          ],
-        ),
-      ),
-    );
-    return Column(
-      children: [
-        FutureHero(
-          title: 'Заказы',
-          height: 136,
-          subtitle: _activeItems.isEmpty
-              ? 'Всё готово к новым заказам'
-              : '${_activeItems.length} активных · всё под контролем',
-        ),
-        Row(
-          children: [
-            metric('Новые', _newCount, _red),
-            const SizedBox(width: 8),
-            metric('Готовятся', _inWorkCount, _orange),
-            const SizedBox(width: 8),
-            metric('Готовы', _readyCount, _green),
-          ],
-        ),
-        const SizedBox(height: 12),
-      ],
-    );
-  }
+  Widget _heroCard() => QueueRail(selected:_filter,
+    counts:{for(final st in QueueStage.values) st:_items.where((o)=>o.status==st.code).length},
+    change:(v)=>setState(()=>_filter=v));
 
   Widget _sectionHeader(String title, String count) {
     return Padding(
@@ -1914,115 +1885,31 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
     return '$base  \u2022  ${extras.join('  \u2022  ')}';
   }
 
-  Widget _flowSection({
-    required String title,
-    required String subtitle,
-    required Color color,
-    required IconData icon,
-    required List<_PreorderItem> items,
-  }) {
+  Widget _flowSection({required String title, required String status, required List<_PreorderItem> items}) {
     if (items.isEmpty) return const SizedBox.shrink();
-
-    return Padding(
-      padding: const EdgeInsets.only(top: 14),
-      child: _glassSurface(
-        flat: true,
-        radius: 20,
-        glow: color,
-        glowStrength: 0.035,
-        padding: const EdgeInsets.fromLTRB(3, 7, 2, 2),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, color: color, size: 18),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        style: const TextStyle(
-                          color: _ink,
-                          fontSize: 17,
-                          height: 1.05,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.25,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        subtitle,
-                        style: const TextStyle(
-                          color: _soft,
-                          fontSize: 10.4,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Text(
-                  '${items.length}',
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 7),
-            Container(
-              height: 2,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    color.withOpacity(0.58),
-                    color.withOpacity(0.10),
-                    Colors.transparent,
-                  ],
-                  stops: const [0, 0.46, 1],
-                ),
-              ),
-            ),
-            const SizedBox(height: 7),
-            _ordersList(items),
-          ],
-        ),
-      ),
-    );
+    return Padding(padding:const EdgeInsets.only(top:10),child:_ordersList(items));
   }
 
-  // FLOWRU_ORDER_BORDER_RUNTIME_FIX_20260914
-  List<String> _composition(_PreorderItem item) {
+  List<TicketLine> _composition(_PreorderItem item) {
     final raw = item.details['items'];
-    if (raw is List && raw.isNotEmpty) {
-      return raw.whereType<Map>().map((i) {
-        final variant = '${i['variant_name'] ?? ''}';
-        final mods =
-            (i['modifiers'] is List ? i['modifiers'] as List : const [])
-                .whereType<Map>()
-                .map((m) => '${m['name'] ?? m['option_name'] ?? ''}')
-                .where((n) => n.isNotEmpty)
-                .join(', ');
-        return '${i['quantity'] ?? 1} × ${i['name'] ?? ''}${variant.isEmpty ? '' : ' · $variant'}${mods.isEmpty ? '' : '\n$mods'}';
-      }).toList();
+    if (raw is List) {
+      final result = <TicketLine>[];
+      for (final i in raw.whereType<Map>()) {
+        final name = '${i['name'] ?? ''}'.trim();
+        if (name.isEmpty) continue;
+        final mods = i['modifiers'];
+        final extra = [if ('${i['variant_name'] ?? ''}'.trim().isNotEmpty) '${i['variant_name']}',
+          if (mods is List) ...mods.whereType<Map>().map((m) => '${m['name'] ?? m['option_name'] ?? ''}').where((s) => s.isNotEmpty)];
+        result.add(TicketLine(int.tryParse('${i['quantity'] ?? 1}'),name,extra.join(' · ')));
+      }
+      if (result.isNotEmpty) return result;
     }
-    return _flowOrderLines(item)
-        .map(_staffReadableOrderLine)
-        .where(
-          (line) =>
-              line.trim().isNotEmpty &&
-              !RegExp(
-                r'^(ДОСТАВКА|САМОВЫВОЗ|\[TEST|Квартира:|Подъезд:|Этаж:|Доставка:|Курьеру:)',
-                caseSensitive: false,
-              ).hasMatch(line.trim()),
-        )
-        .toList();
+    return _flowOrderLines(item).where((s) => !RegExp(
+      r'^(ДОСТАВКА|САМОВЫВОЗ|\[TEST|Квартира:|Подъезд:|Этаж:|Доставка:|Курьеру:)',caseSensitive:false).hasMatch(s))
+      .map((s) => TicketLine.legacy(_staffReadableOrderLine(s))).toList();
   }
+
+  Widget _recipeLine(TicketLine line) => QueuePortion(line:line);
 
   Future<int?> _chooseCourier(_PreorderItem item) async {
     final uri = Uri.parse(
@@ -2172,20 +2059,8 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
                           ),
                         ),
                         const SizedBox(height: 14),
-                        ...lines.map(
-                          (line) => Padding(
-                            padding: const EdgeInsets.only(bottom: 14),
-                            child: Text(
-                              line,
-                              style: const TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w800,
-                                height: 1.35,
-                                color: _ink,
-                              ),
-                            ),
-                          ),
-                        ),
+                        if (lines.isEmpty) const Text('Состав не указан'),
+                        ...lines.map(_recipeLine),
                         if (comment != null && comment.trim().isNotEmpty)
                           Text(
                             'Пожелания: $comment',
@@ -2305,28 +2180,15 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
     final d = item.details;
     final delivery = item.isDelivery;
     final onWay = d['delivery_phase'] == 'on_way';
-    final deadline = onWay
-        ? _parseLocalDate(d['estimated_delivery_to']?.toString())
-        : _deadlineOf(item);
-    final active = const ['new', 'in_work', 'ready'].contains(item.status);
-    final now = DateTime.now();
-    final overdue = active && deadline != null && !now.isBefore(deadline);
-    final urgent = active && deadline != null && deadline.difference(now).inSeconds <= 300;
-    final color = d['time_offer'] is Map ? const Color(0xFF7957C6)
-        : item.status == 'new' ? const Color(0xFF9D5700)
-        : item.status == 'in_work' ? const Color(0xFF235AD4)
-        : item.status == 'ready' ? const Color(0xFF13734A)
-        : _statusColor(item.status);
-    final deadlineColor = overdue ? const Color(0xFFB83128) : urgent ? const Color(0xFF9D4A20) : color;
-    final time = item.pickupLabel;
-    final countdown = staffDeadlineLabel(deadline, now,
-      before: onWay ? 'До доставки' : delivery && item.status == 'in_work' ? 'До готовности' : 'До выдачи');
+    final timing = ticketTime(status: item.status, onWay: onWay, waiting: d['time_offer'] is Map,
+      now: DateTime.now(), deadline: onWay ? _parseLocalDate(d['estimated_delivery_to']?.toString()) : _deadlineOf(item),
+      readyAt: _parseLocalDate(d['ready_at']?.toString()));
     final action = d['time_offer'] is Map
         ? 'Изменить время'
         : item.status == 'new'
         ? 'Принять'
         : item.status == 'in_work'
-        ? 'Готов'
+        ? 'Отметить готовым'
         : delivery
         ? (d['courier_id'] == null ? 'Назначить курьера' : 'Сменить курьера')
         : 'Выдать';
@@ -2337,134 +2199,16 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
         : delivery && item.status == 'ready'
         ? 'Готов · ожидает курьера'
         : _statusText(item.status);
-    return _fadeIn(
-      delay: index.clamp(0, 6) * 35,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Colors.white.withOpacity(.8),
-              color.withOpacity(overdue ? .18 : .07),
-              const Color(0xFFC5B5FF).withOpacity(.12),
-            ],
-          ),
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: color.withOpacity(overdue ? .65 : .25)),
-          boxShadow: [
-            BoxShadow(
-              color: color.withOpacity(.07),
-              blurRadius: 20,
-              offset: const Offset(0, 7),
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Заказ №${item.id}',
-                    style: const TextStyle(
-                      fontSize: 18,
-                      color: _ink,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () => _showOrderDetails(item),
-                  child: const Text('Подробнее'),
-                ),
-              ],
-            ),
-            Container(
-              margin: const EdgeInsets.only(top: 4,bottom: 10),
-              padding: const EdgeInsets.symmetric(horizontal: 12,vertical: 9),
-              decoration: BoxDecoration(color: color.withOpacity(.12),borderRadius: BorderRadius.circular(14)),
-              child: Row(children: [
-                Icon(_statusIcon(item.status),color: color,size: 21),
-                const SizedBox(width: 8),
-                Expanded(child: Text(state,style: TextStyle(color: color,fontSize: 16,fontWeight: FontWeight.w800))),
-              ]),
-            ),
-            if (overdue) const Padding(padding: EdgeInsets.only(bottom: 8),child: Text('Время выдачи прошло',
-              style: TextStyle(color: Color(0xFFB83128),fontSize: 14,fontWeight: FontWeight.w800))),
-            if (active) Padding(
-              padding: const EdgeInsets.only(top: 4, bottom: 12),
-              child: Semantics(label: countdown, child: Row(children: [
-                Icon(overdue ? Icons.timer_off_outlined : Icons.timer_outlined, color: deadlineColor, size: 25),
-                const SizedBox(width: 10),
-                Expanded(child: Text(countdown, style: TextStyle(color: deadlineColor, fontSize: 22,
-                  fontWeight: FontWeight.w800, letterSpacing: -0.4))),
-              ]))),
-            Text(
-              '${delivery ? 'Доставка' : 'Самовывоз'} · $state · $time',
-              style: TextStyle(
-                color: color,
-                fontWeight: FontWeight.w800,
-                fontSize: 13,
-              ),
-            ),
-            if (delivery && d['courier_name'] != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 5),
-                child: Text(
-                  'Курьер: ${d['courier_name']}',
-                  style: const TextStyle(color: _soft, fontSize: 12),
-                ),
-              ),
-            if (!onWay) ...[
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: _updating
-                          ? null
-                          : () {
-                              if (item.status == 'new') {
-                                _acceptWithPrepareTime(item);
-                              } else if (item.status == 'in_work') {
-                                _setStatus(item, 'ready');
-                              } else if (delivery) {
-                                _changeCourier(item);
-                              } else {
-                                _completePreorder(item);
-                              }
-                            },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: color,
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        minimumSize: const Size(0, 44),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      child: Text(action),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  TextButton(
-                    onPressed: _updating
-                        ? null
-                        : () => _cancelPreorderWithReason(item),
-                    style: TextButton.styleFrom(foregroundColor: _red),
-                    child: Text(item.status == 'new' ? 'Отказать' : 'Отменить'),
-                  ),
-                ],
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
+    final stage=QueueStage.values.firstWhere((s)=>s.code==item.status);
+    return QueueTicket(id:item.id,stage:stage,state:state,channel:delivery?'Доставка':'Самовывоз',
+      slot:item.pickupLabel,timing:timing,lines:_composition(item),details:()=>_showOrderDetails(item),
+      courier:delivery?d['courier_name']?.toString():null,action:action,showActions:!onWay,
+      proceed:_updating?null:(){
+        if(item.status=='new'){_acceptWithPrepareTime(item);}
+        else if(item.status=='in_work'){_setStatus(item,'ready');}
+        else if(delivery){_changeCourier(item);}else{_completePreorder(item);}
+      },cancelLabel:item.status=='new'?'Отказать':'Отменить',
+      cancel:_updating?null:()=>_cancelPreorderWithReason(item));
   }
 
   Widget _doneRow(_PreorderItem item) {
@@ -2566,159 +2310,13 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
     return deadline.difference(DateTime.now()).inMinutes;
   }
 
-  bool _isIgnoredNewOrder(_PreorderItem item) {
-    if (item.status != 'new') return false;
-    final createdAt = _parseLocalDate(item.createdAt);
-    if (createdAt == null) return false;
-    return DateTime.now().difference(createdAt).inSeconds >= 90;
-  }
-
-  bool _isWarningOrder(_PreorderItem item) {
-    if (item.status != 'in_work') return false;
-    final left = _minutesLeft(item);
-    if (left == null) return false;
-    return left <= 10 && left > 5;
-  }
-
-  bool _isCriticalOrder(_PreorderItem item) {
-    if (item.status != 'in_work') return false;
-    final left = _minutesLeft(item);
-    if (left == null) return false;
-    return left <= 5 && left >= 0;
-  }
-
-  bool _isOverdueOrder(_PreorderItem item) {
-    if (!const ['new', 'in_work', 'ready'].contains(item.status)) return false;
-    final deadline = _deadlineOf(item);
-    return deadline != null && !DateTime.now().isBefore(deadline);
-  }
-
-  bool _needsPulse(_PreorderItem item) {
-    return _isIgnoredNewOrder(item) ||
-        _isCriticalOrder(item) ||
-        _isOverdueOrder(item);
-  }
-
-  Color _attentionColor(_PreorderItem item) {
-    if (_isOverdueOrder(item)) return const Color(0xFFE95436);
-    if (_isCriticalOrder(item)) return const Color(0xFFFF7A1A);
-    if (_isWarningOrder(item)) return const Color(0xFFF6A92B);
-    if (_isIgnoredNewOrder(item)) return const Color(0xFF0BAEBB);
-    return _mint;
-  }
-
-  String? _attentionText(_PreorderItem item) {
-    if (_isOverdueOrder(item)) return 'Срок выдачи уже наступил';
-    if (_isCriticalOrder(item)) return 'Время на приготовление истекает';
-    if (_isWarningOrder(item)) return 'До выдачи осталось мало времени';
-    if (_isIgnoredNewOrder(item)) return 'Заказ ждёт принятия в работу';
-    return null;
-  }
-
-  Widget _attentionBanner(_PreorderItem item) {
-    final text = _attentionText(item);
-    if (text == null) return const SizedBox.shrink();
-
-    final color = _attentionColor(item);
-    final left = _minutesLeft(item);
-    String? trailing;
-
-    if (item.status == 'in_work' && left != null) {
-      trailing = left >= 0 ? '$left мин' : 'просрочено';
-    }
-
-    return AnimatedBuilder(
-      animation: _motion,
-      builder: (context, _) {
-        final pulse = _needsPulse(item);
-        final opacity = pulse ? 0.11 + (_motion.value * 0.08) : 0.11;
-
-        return Container(
-          margin: const EdgeInsets.only(top: 12),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: color.withOpacity(opacity),
-            borderRadius: BorderRadius.circular(17),
-            border: Border.all(
-              color: color.withOpacity(
-                pulse ? 0.28 + (_motion.value * 0.18) : 0.22,
-              ),
-              width: pulse ? 1.4 : 1,
-            ),
-            boxShadow: pulse
-                ? [
-                    BoxShadow(
-                      color: color.withOpacity(0.12 + (_motion.value * 0.10)),
-                      blurRadius: 22,
-                      offset: const Offset(0, 8),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Row(
-            children: [
-              Icon(CupertinoIcons.time_solid, color: color, size: 17),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  text,
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 12.5,
-                    height: 1.2,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ),
-              if (trailing != null) ...[
-                const SizedBox(width: 8),
-                Text(
-                  trailing,
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _ordersList(List<_PreorderItem> items) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= 760;
-
-        if (!isWide) {
-          return Column(
-            children: [
-              for (int i = 0; i < items.length; i++) ...[
-                _orderCard(items[i], i),
-                if (i != items.length - 1) const SizedBox(height: 13),
-              ],
-            ],
-          );
-        }
-
-        return GridView.builder(
-          itemCount: items.length,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            crossAxisSpacing: 14,
-            mainAxisSpacing: 14,
-            childAspectRatio: 1.18,
-          ),
-          itemBuilder: (context, index) => _orderCard(items[index], index),
-        );
-      },
-    );
-  }
+  Widget _ordersList(List<_PreorderItem> items) => LayoutBuilder(builder: (_, bounds) {
+    return Column(children: [
+      for (var i=0; i<items.length; i++)
+        Padding(key: ValueKey(items[i].id), padding: const EdgeInsets.only(bottom: 8),
+          child: SizedBox(width: double.infinity, child: _orderCard(items[i], i))),
+    ]);
+  });
 
   Widget _emptyState() {
     return _glassSurface(
@@ -2814,173 +2412,13 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
     );
   }
 
-  Widget _preorderSectionSwitcher() {
-    final activeOrders = _activeItems.length;
-
-    Widget segment({
-      required int index,
-      required String label,
-      required IconData icon,
-    }) {
-      final selected = _preorderSection == index;
-      final alert = index == 0 && activeOrders > 0;
-
-      return Expanded(
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _selectPreorderSection(index),
-          child: AnimatedBuilder(
-            animation: _motion,
-            builder: (context, _) {
-              final pulse = alert ? _motion.value : 0.0;
-              return AnimatedContainer(
-                duration: const Duration(milliseconds: 360),
-                curve: Curves.easeOutCubic,
-                height: 58,
-                decoration: BoxDecoration(
-                  gradient: selected
-                      ? LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: alert
-                              ? const [
-                                  Color(0xFFFFFCFE),
-                                  Color(0xFFE0FFFF),
-                                  Color(0xFFFFFFFF),
-                                ]
-                              : const [
-                                  Color(0xFFFFFFFF),
-                                  Color(0xFFF7FCFD),
-                                  Color(0xFFECE6FF),
-                                ],
-                        )
-                      : null,
-                  borderRadius: BorderRadius.circular(20),
-                  border: selected
-                      ? Border.all(
-                          color: Colors.white.withOpacity(0.98),
-                          width: 1.2,
-                        )
-                      : null,
-                  boxShadow: selected
-                      ? [
-                          BoxShadow(
-                            color: _deep.withOpacity(0.075),
-                            blurRadius: 24,
-                            offset: const Offset(0, 10),
-                          ),
-                          BoxShadow(
-                            color: alert
-                                ? _red.withOpacity(0.045 + pulse * 0.10)
-                                : _mint.withOpacity(0.065),
-                            blurRadius: 18 + pulse * 10,
-                            spreadRadius: -3,
-                          ),
-                        ]
-                      : const [],
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    _softIconTile(
-                      icon: icon,
-                      color: selected ? _mint : _soft,
-                      size: 34,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      label,
-                      style: TextStyle(
-                        color: selected ? _ink : _soft,
-                        fontSize: 13.8,
-                        fontWeight: selected
-                            ? FontWeight.w900
-                            : FontWeight.w700,
-                      ),
-                    ),
-                    if (alert) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        constraints: const BoxConstraints(minWidth: 23),
-                        height: 23,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            colors: [Color(0xFFFF6574), Color(0xFFFF4055)],
-                          ),
-                          borderRadius: BorderRadius.circular(999),
-                          boxShadow: [
-                            BoxShadow(
-                              color: _red.withOpacity(0.20 + pulse * 0.24),
-                              blurRadius: 8 + pulse * 9,
-                              spreadRadius: pulse * 1.4,
-                            ),
-                          ],
-                        ),
-                        child: Text(
-                          '$activeOrders',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 10.4,
-                            height: 1,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-      );
-    }
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(26),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          padding: const EdgeInsets.all(6),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                Colors.white.withOpacity(0.46),
-                const Color(0xFFDDEFF2).withOpacity(0.55),
-                Colors.white.withOpacity(0.26),
-              ],
-            ),
-            borderRadius: BorderRadius.circular(26),
-            border: Border.all(
-              color: Colors.white.withOpacity(0.78),
-              width: 1.1,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: _deep.withOpacity(0.055),
-                blurRadius: 28,
-                offset: const Offset(0, 10),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              segment(index: 0, label: 'Заказы', icon: CupertinoIcons.bag_fill),
-              segment(
-                index: 1,
-                label: 'Наличие',
-                icon: CupertinoIcons.slider_horizontal_3,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Widget _preorderSectionSwitcher() => Material(color:const Color(0xD9FFFFFF),
+    borderRadius:BorderRadius.circular(18),child:Padding(padding:const EdgeInsets.all(4),
+      child:Row(children:[for(var i=0;i<2;i++)Expanded(child:Semantics(selected:_preorderSection==i,
+        child:TextButton.icon(onPressed:()=>_selectPreorderSection(i),icon:Icon(i==0?Icons.receipt_long_outlined:Icons.tune_rounded,size:18),
+          label:Text(i==0?'Заказы':'Наличие'),style:TextButton.styleFrom(minimumSize:const Size(0,44),
+            backgroundColor:_preorderSection==i?const Color(0xff7044E9):Colors.transparent,
+            foregroundColor:_preorderSection==i?Colors.white:const Color(0xff354F60)))))])));
 
   List<Widget> _availabilityContent() {
     if (_catalogLoading && !_catalogLoaded) {
@@ -3240,424 +2678,50 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
     required int availableCount,
     required int stopCount,
   }) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < 560;
-        return _glassSurface(
-          radius: 30,
-          glow: _mint,
-          glowStrength: 0.065,
-          padding: const EdgeInsets.fromLTRB(19, 19, 19, 17),
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Positioned(
-                right: -42,
-                top: -55,
-                child: _ambientOrb(size: 190, color: _mintLight, opacity: 0.92),
-              ),
-              if (!compact) ...[
-                Positioned(right: 25, top: 15, child: _decorativeCube(_mint)),
-                Positioned(
-                  right: 94,
-                  top: 8,
-                  child: _ambientOrb(size: 42, color: const Color(0xFF80DFFF)),
-                ),
-                Positioned(
-                  right: 106,
-                  top: 80,
-                  child: _ambientOrb(size: 28, color: _mintLight),
-                ),
-              ],
-              Column(
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(
-                        width: 56,
-                        height: 56,
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [
-                              Color(0xFF2DD6D0),
-                              Color(0xFF0BAEBB),
-                              Color(0xFF087D96),
-                            ],
-                          ),
-                          borderRadius: BorderRadius.circular(19),
-                          boxShadow: [
-                            BoxShadow(
-                              color: _mint.withOpacity(0.24),
-                              blurRadius: 22,
-                              offset: const Offset(0, 10),
-                            ),
-                          ],
-                        ),
-                        child: const Icon(
-                          CupertinoIcons.slider_horizontal_3,
-                          color: Colors.white,
-                          size: 24,
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Padding(
-                          padding: EdgeInsets.only(right: compact ? 0 : 105),
-                          child: const Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Наличие',
-                                style: TextStyle(
-                                  color: _ink,
-                                  fontSize: 23,
-                                  height: 1,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: -0.58,
-                                ),
-                              ),
-                              SizedBox(height: 7),
-                              Text(
-                                'Управляйте доступностью позиций для предзаказов',
-                                style: TextStyle(
-                                  color: _soft,
-                                  fontSize: 12,
-                                  height: 1.32,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (compact)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 7,
-                          ),
-                          decoration: BoxDecoration(
-                            color: _green.withOpacity(0.085),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SizedBox(
-                                width: 7,
-                                height: 7,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: _green,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                              ),
-                              SizedBox(width: 5),
-                              Text(
-                                'Синхр.',
-                                style: TextStyle(
-                                  color: _green,
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _availabilityStat(
-                          value: '$availableCount',
-                          label: 'В наличии',
-                          color: _green,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _availabilityStat(
-                          value: '$stopCount',
-                          label: 'В стопе',
-                          color: _red,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.56),
-                      borderRadius: BorderRadius.circular(15),
-                      border: Border.all(color: Colors.white.withOpacity(0.78)),
-                    ),
-                    child: const Row(
-                      children: [
-                        Icon(
-                          CupertinoIcons.arrow_2_circlepath,
-                          size: 15,
-                          color: _mint,
-                        ),
-                        SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Изменения сразу сохраняются в Flowru',
-                            style: TextStyle(
-                              color: _soft,
-                              fontSize: 10.7,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _availabilityStat({
-    required String value,
-    required String label,
-    required Color color,
-  }) {
-    final stopped = label == 'В стопе';
-    return InkWell(borderRadius: BorderRadius.circular(20),
-      onTap: !stopped ? null : () => setState(() {
-        _catalogStopOnly = stopped ? !_catalogStopOnly : false;
-        _catalogCategory = '__all__';
-        _catalogQuery = '';
-      }),
-      child: Container(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            color.withOpacity(0.13),
-            color.withOpacity(0.050),
-            Colors.white.withOpacity(0.58),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withOpacity(0.78)),
-        boxShadow: [
-          BoxShadow(
-            color: color.withOpacity(0.075),
-            blurRadius: 17,
-            offset: const Offset(0, 7),
-          ),
+    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      ShiftSummary(label:'НАЛИЧИЕ МЕНЮ',icon:Icons.tune_rounded,
+        title:stopCount==0?'Всё в наличии':'В стопе: $stopCount',
+        color:stopCount==0?const Color(0xff8FE2CD):const Color(0xffFFBBC6),
+        summary:'Доступно для заказа: $availableCount'),
+      const SizedBox(height:6),Row(children: [
+        for (final stopped in [false, true]) ...[
+          if (stopped) const SizedBox(width: 8),
+          Expanded(child: Builder(builder: (context) {
+            final selected = _catalogStopOnly == stopped;
+            final ink = stopped ? const Color(0xff963D0A) : const Color(0xff116449);
+            final tint = stopped ? const Color(0xffFFBF80) : const Color(0xff92E6BB);
+            return Semantics(selected: selected, child: Material(
+              clipBehavior: Clip.antiAlias, borderRadius: BorderRadius.circular(16),
+              child: Ink(decoration: BoxDecoration(
+                gradient: LinearGradient(colors: [Color.lerp(Colors.white, tint, selected ? .88 : .32)!, Color.lerp(Colors.white, tint, selected ? .6 : .17)!]),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: ink.withOpacity(selected ? .62 : .16))),
+                child: InkWell(onTap: () => setState(() => _catalogStopOnly = stopped),
+                  child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 48),
+                    child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                        Icon(selected ? Icons.check_circle_rounded : Icons.circle_outlined, size: 16, color: ink),
+                        const SizedBox(width: 5),
+                        Flexible(child: Text(stopped ? 'В стопе · $stopCount' : 'Все позиции · ${_catalogItems.length}',
+                          textAlign: TextAlign.center, style: TextStyle(color: ink, fontWeight: FontWeight.w700))),
+                      ])))))));
+          })),
         ],
-      ),
-      child: Row(
-        children: [
-          _softIconTile(
-            icon: color == _green
-                ? Icons.inventory_2_rounded
-                : Icons.block_rounded,
-            color: color,
-            size: 36,
-          ),
-          const SizedBox(width: 9),
-          Text(
-            value,
-            style: TextStyle(
-              color: color,
-              fontSize: 23,
-              height: 1,
-              fontWeight: FontWeight.w900,
-              letterSpacing: -0.45,
-            ),
-          ),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Text(
-              stopped && _catalogStopOnly ? 'В стопе ✓' : label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: _soft,
-                fontSize: 10.5,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ),
-        ],
-      ),
-    ));
+      ]),
+    ]);
   }
 
   Widget _availabilityItemCard(_StaffCatalogItem item) {
     final updating = _catalogUpdatingIds.contains(item.id);
     final available = item.isAvailable;
-    final stateColor = available ? _green : _red;
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 340),
-      curve: Curves.easeOutCubic,
-      margin: const EdgeInsets.only(bottom: 9),
-      padding: const EdgeInsets.fromLTRB(13, 11, 11, 11),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: available
-              ? [
-                  Colors.white.withOpacity(0.94),
-                  const Color(0xFFF8FDFD).withOpacity(0.88),
-                ]
-              : [
-                  const Color(0xFFFFFBFA).withOpacity(0.96),
-                  const Color(0xFFFFF0EE).withOpacity(0.88),
-                ],
-        ),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: available
-              ? Colors.white.withOpacity(0.94)
-              : _red.withOpacity(0.16),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: available
-                ? _deep.withOpacity(0.055)
-                : _red.withOpacity(0.07),
-            blurRadius: 18,
-            offset: const Offset(0, 7),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  stateColor.withOpacity(0.17),
-                  Colors.white.withOpacity(0.78),
-                ],
-              ),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.white.withOpacity(0.88)),
-              boxShadow: [
-                BoxShadow(
-                  color: stateColor.withOpacity(0.10),
-                  blurRadius: 12,
-                  offset: const Offset(0, 5),
-                ),
-              ],
-            ),
-            child: Center(
-              child: updating
-                  ? CupertinoActivityIndicator(radius: 7.5, color: stateColor)
-                  : Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        color: stateColor,
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                            color: stateColor.withOpacity(0.34),
-                            blurRadius: 9,
-                            spreadRadius: 1,
-                          ),
-                        ],
-                      ),
-                    ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: available ? _ink : _ink.withOpacity(0.67),
-                    fontSize: 14.1,
-                    height: 1.15,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: -0.20,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Row(
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: stateColor,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      available ? 'В наличии' : 'Стоп-лист',
-                      style: TextStyle(
-                        color: stateColor,
-                        fontSize: 10.4,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Container(
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.76),
-              borderRadius: BorderRadius.circular(999),
-              boxShadow: [
-                BoxShadow(
-                  color: _deep.withOpacity(0.05),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: Transform.scale(
-              scale: 0.87,
-              child: CupertinoSwitch(
-                value: available,
-                activeTrackColor: _mint,
-                onChanged: updating
-                    ? null
-                    : (value) => _setCatalogAvailability(item, value),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+
+    return Padding(padding:const EdgeInsets.only(bottom:6),child:StaffSurface(tone:available?StaffTone.available:StaffTone.stopped,child:Padding(padding:const EdgeInsets.symmetric(horizontal:14,vertical:10),
+      child:Row(children:[Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(item.name,style:const TextStyle(color:queueInk,fontSize:17,fontWeight:FontWeight.w600)),
+        Text(available?'В наличии':'Стоп-лист',style:TextStyle(color:available?const Color(0xff226454):const Color(0xffA82442)))])),
+        if(updating)const CupertinoActivityIndicator(),CupertinoSwitch(value:available,activeTrackColor:_mint,
+          onChanged:updating?null:(value)=>_setCatalogAvailability(item,value))]))));
   }
 
   Widget _availabilityErrorCard({bool compact = false}) {
@@ -3742,28 +2806,15 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
     final newItems = _activeItems.where((e) => e.status == 'new').toList();
     final workItems = _activeItems.where((e) => e.status == 'in_work').toList();
     final readyItems = _activeItems.where((e) => e.status == 'ready').toList();
-    final doneItems = _doneItems.take(8).toList();
+    final doneItems = _filter==QueueStage.issued ? _doneItems.where((o)=>o.status=='completed').toList() : _doneItems.take(8).toList();
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF3FBFC),
-      body: Stack(
+      backgroundColor: const Color(0xffFCFDFE),
+      body: StaffStripeClock(phase:_stripe,child:Stack(
         children: [
-          const Positioned.fill(child: FutureScene(child: SizedBox.expand())),
-          Positioned(
-            top: -150,
-            right: -110,
-            child: _ambientOrb(size: 390, color: const Color(0xFF72E6E0)),
-          ),
-          Positioned(
-            top: 220,
-            left: -190,
-            child: _ambientOrb(size: 450, color: const Color(0xFFBDD7FF)),
-          ),
-          Positioned(
-            bottom: -180,
-            right: -130,
-            child: _ambientOrb(size: 420, color: const Color(0xFFA8F2D8)),
-          ),
+          const Positioned.fill(child:DecoratedBox(decoration:BoxDecoration(
+            gradient:LinearGradient(begin:Alignment.topLeft,end:Alignment.bottomRight,
+              colors:[Color(0xffA5DFE5),Color(0xffCEF3ED),Color(0xffE9F5F6),Color(0xffD7EFEF)])))),
           SafeArea(
             child: Center(
               child: ConstrainedBox(
@@ -3779,9 +2830,9 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
                             onPressed: () => Navigator.of(context).maybePop(),
                           ),
                           const SizedBox(width: 13),
-                          const Expanded(
+                          Expanded(
                             child: Text(
-                              'Заказы',
+                              _preorderSection==0?'Заказы':'Наличие',
                               style: TextStyle(
                                 color: _ink,
                                 fontWeight: FontWeight.w900,
@@ -3824,138 +2875,55 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
                                   _preorderSectionSwitcher(),
                                   const SizedBox(height: 16),
                                   AnimatedSwitcher(
-                                    duration: const Duration(milliseconds: 380),
+                                    duration: Duration(milliseconds: MediaQuery.disableAnimationsOf(context)?0:180),
                                     switchInCurve: Curves.easeOutCubic,
                                     switchOutCurve: Curves.easeInCubic,
-                                    transitionBuilder: (child, animation) {
-                                      final slide = Tween<Offset>(
-                                        begin: const Offset(0.025, 0.018),
-                                        end: Offset.zero,
-                                      ).animate(animation);
-                                      return FadeTransition(
-                                        opacity: animation,
-                                        child: SlideTransition(
-                                          position: slide,
-                                          child: child,
-                                        ),
-                                      );
-                                    },
+                                    transitionBuilder: (child,animation)=>FadeTransition(opacity:animation,child:
+                                      AnimatedBuilder(animation:animation,builder:(ctx,w)=>IgnorePointer(
+                                        ignoring:animation.status==AnimationStatus.reverse,child:w),child:child)),
                                     child: _preorderSection == 0
                                         ? Column(
-                                            key: const ValueKey('orders-v4'),
+                                            key: ValueKey('orders:${_filter?.code}:${_items.map((o)=>'${o.id}/${o.status}').join(',')}'),
                                             children: [
-                                              _heroCard(),
+                                              if (_error == null || _items.isNotEmpty) ...[
+                                                Row(children:[Icon(_pollFailed?Icons.sync_problem:Icons.sync,size:16,color:_pollFailed?Colors.deepOrange:const Color(0xff11775F)),
+                                                  const SizedBox(width:6),Expanded(child:Text(_pollFailed?'Нет обновления · повторим автоматически':_ordersSynced==null?'Получаем заказы…':'Автообновление · каждые 20 с · сверено в ${TimeOfDay.fromDateTime(_ordersSynced!).format(context)}',
+                                                    style:const TextStyle(fontSize:12,color:Color(0xff475760))))]),
+                                                _heroCard()],
                                               _errorBanner(),
-                                              if (_activeItems.isEmpty)
-                                                Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                        top: 15,
-                                                      ),
-                                                  child: _emptyState(),
-                                                )
-                                              else ...[
-                                                _flowSection(
-                                                  title: 'Новые',
-                                                  subtitle:
-                                                      'Нужно принять решение',
-                                                  color: const Color(
-                                                    0xFFFF5364,
-                                                  ),
-                                                  icon:
-                                                      CupertinoIcons.bell_fill,
-                                                  items: newItems,
-                                                ),
-                                                _flowSection(
-                                                  title: 'Готовятся',
-                                                  subtitle:
-                                                      'Следим за временем выдачи',
-                                                  color: _orange,
-                                                  icon:
-                                                      CupertinoIcons.flame_fill,
-                                                  items: workItems,
-                                                ),
-                                                _flowSection(
-                                                  title: 'Готовые заказы',
-                                                  subtitle:
-                                                      'Самовывоз и доставка',
-                                                  color: _green,
-                                                  icon: CupertinoIcons
-                                                      .checkmark_seal_fill,
-                                                  items: readyItems,
-                                                ),
-                                              ],
-                                              if (doneItems.isNotEmpty) ...[
-                                                const SizedBox(height: 18),
-                                                _glassSurface(
-                                                  flat: true,
-                                                  radius: 25,
-                                                  glow: _blue,
-                                                  glowStrength: 0.02,
-                                                  padding:
-                                                      const EdgeInsets.fromLTRB(
-                                                        15,
-                                                        14,
-                                                        15,
-                                                        8,
-                                                      ),
-                                                  child: Column(
-                                                    children: [
-                                                      Row(
-                                                        children: [
-                                                          const Expanded(
-                                                            child: Text(
-                                                              'Недавние заказы',
-                                                              style: TextStyle(
-                                                                color: _ink,
-                                                                fontSize: 16.5,
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .w900,
-                                                                letterSpacing:
-                                                                    -0.25,
-                                                              ),
-                                                            ),
-                                                          ),
-                                                          Container(
-                                                            padding:
-                                                                const EdgeInsets.symmetric(
-                                                                  horizontal: 9,
-                                                                  vertical: 6,
-                                                                ),
-                                                            decoration: BoxDecoration(
-                                                              color: Colors
-                                                                  .white
-                                                                  .withOpacity(
-                                                                    0.68,
-                                                                  ),
-                                                              borderRadius:
-                                                                  BorderRadius.circular(
-                                                                    999,
-                                                                  ),
-                                                            ),
-                                                            child: Text(
-                                                              '${doneItems.length}',
-                                                              style: const TextStyle(
-                                                                color: _soft,
-                                                                fontSize: 10.5,
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .w900,
-                                                              ),
-                                                            ),
-                                                          ),
-                                                        ],
-                                                      ),
-                                                      const SizedBox(
-                                                        height: 10,
-                                                      ),
-                                                      ...doneItems.map(
-                                                        _doneRow,
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
+                                              
+                                              if (_filter!=null && !_items.any((o)=>o.status==_filter!.code))
+                                                Padding(padding:const EdgeInsets.all(20),child:Text('Заказов в статусе «${_filter!.title}» нет')),
+                                              if (_filter==null || _filter==QueueStage.fresh)
+                                                _flowSection(title:'Принять заказ',status:'new',items:newItems),
+                                              if (_filter==null || _filter==QueueStage.work || _filter==QueueStage.ready)
+                                                LayoutBuilder(builder: (context, bounds) {
+                                                  final columns = <Widget>[
+                                                    if (_filter != QueueStage.ready && workItems.isNotEmpty)
+                                                      _ordersList(workItems),
+                                                    if (_filter != QueueStage.work && readyItems.isNotEmpty)
+                                                      _ordersList(readyItems),
+                                                  ];
+                                                  final minWidth = 160 * MediaQuery.textScalerOf(context).scale(14) / 14;
+                                                  if (columns.length == 2 && bounds.maxWidth >= minWidth * 2 + 8) {
+                                                    final rows = workItems.length > readyItems.length ? workItems.length : readyItems.length;
+                                                    return Column(children: [
+                                                      for (var i = 0; i < rows; i++)
+                                                        Padding(padding: const EdgeInsets.only(bottom: 8),
+                                                          child: IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                                                            Expanded(child: i < workItems.length ? _orderCard(workItems[i], i) : const SizedBox.shrink()),
+                                                            const SizedBox(width: 8),
+                                                            Expanded(child: i < readyItems.length ? _orderCard(readyItems[i], i) : const SizedBox.shrink()),
+                                                          ]))),
+                                                    ]);
+                                                  }
+                                                  return Column(children: columns);
+                                                }),
+                                              if ((_filter==null || _filter==QueueStage.issued) && doneItems.isNotEmpty)...[
+                                                const SizedBox(height:20), Align(alignment:Alignment.centerLeft,child:Text(
+                                                  _filter==QueueStage.issued?'Выдан':'Последние заказы',style:const TextStyle(fontSize:18,fontWeight:FontWeight.w800))),
+                                                for(final item in doneItems) QueueHistory(id:item.id,status:item.status,
+                                                  label:_statusText(item.status),name:item.clientName,onTap:()=>_showOrderDetails(item)),
                                               ],
                                             ],
                                           )
@@ -3976,7 +2944,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen>
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 

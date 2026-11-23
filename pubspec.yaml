@@ -2,11 +2,12 @@ name: flowru_business
 description: "Flowru Business"
 publish_to: 'none'
 
-version: 1.4.2+80
+version: 1.4.3+81
 environment:
   sdk: ^3.11.4
 
 dependencies:
+  flutter_native_splash: ^2.4.1
   flutter:
     sdk: flutter
   flutter_localizations:
@@ -44,7 +45,6 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
   flutter_launcher_icons: ^0.13.1
-  flutter_native_splash: ^2.4.1
 
 flutter:
   uses-material-design: true
