@@ -5,6 +5,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'staff_ticket_logic.dart';
 import 'staff_queue_ui.dart';
+import 'staff_order_payment_display.dart';
 import '../../../../flowru_future_ui.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -46,19 +47,7 @@ class StaffPreordersScreen extends StatefulWidget {
   State<StaffPreordersScreen> createState() => _StaffPreordersScreenState();
 }
 
-class _StaffPreordersScreenState extends State<StaffPreordersScreen> with SingleTickerProviderStateMixin {
-  late final AnimationController _stripe = AnimationController(vsync: this, duration: const Duration(seconds: 5));
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context) || !TickerMode.of(context)) {
-      _stripe.stop();
-    } else if (!_stripe.isAnimating) {
-      _stripe.repeat();
-    }
-  }
-
+class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
   // FLOWRU_PREORDERS_CYRILLIC_FIX_V1_20260914
   // FLOWRU_PREORDERS_FLAT_V2_20260914
   // FLOWRU_STAFF_PREORDERS_V2_20260818
@@ -82,12 +71,12 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
   String _catalogCategory = '__all__';
   bool _catalogStopOnly = false;
   String _catalogQuery = '';
+  final _catalogSearchController = TextEditingController();
 
   // FLOWRU_AVAILABILITY_PREMIUM_V2_20260909
 
 
   Timer? _clockTicker;
-  DateTime? _ordersSynced;
   bool _pollFailed=false;
   Timer? _urgencyTicker;
   StreamSubscription<RemoteMessage>? _cancelSubscription;
@@ -97,8 +86,11 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
   @override
   void initState() {
     super.initState();
-    _clockTicker = Timer.periodic(const Duration(seconds:5), (_) {
-      if(mounted && _items.any((o)=>o.status=='in_work'||o.status=='new'||o.status=='ready')) setState((){});
+    _clockTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _preorderSection == 0 && _filter != QueueStage.issued &&
+          _items.any((order) => order.status == 'in_work' || order.status == 'new' || order.status == 'ready')) {
+        setState(() {});
+      }
     });
     _urgencyTicker = Timer.periodic(const Duration(seconds: 20), (_) {
       if (mounted && !_updating) _load(silent: true);
@@ -117,7 +109,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
   @override
   void dispose() {
     _cancelSubscription?.cancel();
-    _stripe.dispose();
+    _catalogSearchController.dispose();
     _clockTicker?.cancel();
     _urgencyTicker?.cancel();
 
@@ -390,13 +382,13 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
         var cancelledResponse = await http.get(
           cancelledUri,
           headers: await _headers(),
-        );
+        ).timeout(const Duration(seconds: 5));
         if (cancelledResponse.statusCode == 401 ||
             cancelledResponse.statusCode == 403) {
           cancelledResponse = await http.get(
             cancelledUri,
             headers: await _headers(forceRefresh: true),
-          );
+          ).timeout(const Duration(seconds: 5));
         }
         if (cancelledResponse.statusCode == 200) {
           final cancelledBody =
@@ -449,7 +441,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
 
       if (!mounted) return;
       setState(() {
-        _ordersSynced=DateTime.now(); _pollFailed=false;
+        _pollFailed=false;
         _items = rawItems
             .map(
               (e) => _PreorderItem.fromJson((e as Map).cast<String, dynamic>()),
@@ -1448,10 +1440,6 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
     );
   }
 
-  Widget _heroCard() => QueueRail(selected:_filter,
-    counts:{for(final st in QueueStage.values) st:_items.where((o)=>o.status==st.code).length},
-    change:(v)=>setState(()=>_filter=v));
-
   Widget _sectionHeader(String title, String count) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(2, 18, 2, 11),
@@ -1885,11 +1873,6 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
     return '$base  \u2022  ${extras.join('  \u2022  ')}';
   }
 
-  Widget _flowSection({required String title, required String status, required List<_PreorderItem> items}) {
-    if (items.isEmpty) return const SizedBox.shrink();
-    return Padding(padding:const EdgeInsets.only(top:10),child:_ordersList(items));
-  }
-
   List<TicketLine> _composition(_PreorderItem item) {
     final raw = item.details['items'];
     if (raw is List) {
@@ -2001,174 +1984,256 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
 
   Future<void> _showOrderDetails(_PreorderItem item) async {
     final lines = _composition(item);
-    final comment = _flowOrderComment(item);
-    final d = item.details;
-    final delivery = item.isDelivery;
-    final paid =
-        d['payment_state'] == 'succeeded' &&
-        d['payment_cancel_requested'] != true;
-    final address = d['delivery_address'];
-    final addressText = address is Map
-        ? '${address['address'] ?? ''}'
-        : '${address ?? ''}';
+    final comment = _flowOrderComment(item)?.trim();
+    final data = item.details;
+    final payment = staffOrderPaymentDisplay(data);
+    final points = num.tryParse('${data['redeem_points']}')?.toInt() ?? 0;
+    final discount = num.tryParse('${data['discount_kopeks']}');
+    final paymentInk = payment.confirmed ? const Color(0xff126354) : _soft;
+    final address = data['delivery_address'];
+    final addressText = (address is Map ? address['address'] : address)
+        ?.toString()
+        .trim();
+    final addressDetails = [
+      if ('${data['apartment'] ?? ''}'.isNotEmpty)
+        'Квартира ${data['apartment']}',
+      if ('${data['entrance'] ?? ''}'.isNotEmpty) 'Подъезд ${data['entrance']}',
+      if ('${data['floor'] ?? ''}'.isNotEmpty) 'Этаж ${data['floor']}',
+    ].join(' · ');
+    final customer = [
+      item.clientName.trim(),
+      item.clientPhone.trim(),
+    ].where((value) => value.isNotEmpty).join(' · ');
+    final canSpend = !_updating && item.clientId != null;
+    final radius = BorderRadius.circular(28);
+
     await showDialog<void>(
       context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: const Color(0xFFF4FBFC),
-        insetPadding: const EdgeInsets.all(20),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      barrierColor: const Color(0x420D253B),
+      builder: (dialogContext) => Dialog(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 22),
+        alignment: Alignment.bottomCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 500, maxHeight: 700),
-          child: Padding(
-            padding: const EdgeInsets.all(22),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Заказ №${item.id}',
-                        style: const TextStyle(
-                          fontSize: 23,
-                          fontWeight: FontWeight.w900,
-                          color: _ink,
-                        ),
-                      ),
+          constraints: BoxConstraints(
+            maxWidth: 480,
+            maxHeight: MediaQuery.sizeOf(dialogContext).height * .82,
+          ),
+          child: ClipRRect(
+            borderRadius: radius,
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: Material(
+                color: Colors.transparent,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(color: const Color(0xEEFFFFFF)),
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFFFFFFFF), Color(0xFFF7F7F3)],
                     ),
-                    IconButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-                Flexible(
-                  child: SingleChildScrollView(
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(19, 12, 13, 16),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        const SizedBox(height: 8),
-                        const Text(
-                          'ПРИГОТОВИТЬ',
-                          style: TextStyle(
-                            color: _soft,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.5,
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        if (lines.isEmpty) const Text('Состав не указан'),
-                        ...lines.map(_recipeLine),
-                        if (comment != null && comment.trim().isNotEmpty)
-                          Text(
-                            'Пожелания: $comment',
-                            style: const TextStyle(fontSize: 15, color: _ink),
-                          ),
-                        const Divider(height: 32),
                         Row(
                           children: [
-                            Icon(
-                              delivery
-                                  ? Icons.delivery_dining_rounded
-                                  : Icons.storefront_outlined,
-                              color: _mint,
+                            Expanded(
+                              child: Text(
+                                'Заказ №${item.id}',
+                                style: const TextStyle(
+                                  color: _ink,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -.5,
+                                ),
+                              ),
                             ),
-                            const SizedBox(width: 8),
-                            Text(
-                              delivery ? 'Доставка' : 'Самовывоз',
-                              style: const TextStyle(
-                                fontSize: 18,
-                                color: _ink,
-                                fontWeight: FontWeight.w800,
+                            IconButton(
+                              tooltip: 'Закрыть',
+                              onPressed: () => Navigator.pop(dialogContext),
+                              icon: const Icon(CupertinoIcons.xmark, size: 18),
+                              style: IconButton.styleFrom(
+                                backgroundColor: const Color(0xA6FFFFFF),
+                                foregroundColor: _ink,
+                                minimumSize: const Size.square(44),
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 8),
-                        Text(
-                          paid
-                              ? (d['payment_mode'] == 'cash'
-                                    ? 'Оплачен баллами'
-                                    : 'Оплачен онлайн')
-                              : d['payment_state'] == 'refund_pending'
-                              ? 'Возврат выполняется'
-                              : d['payment_state'] == 'refunded'
-                              ? 'Оплата возвращена'
-                              : 'Не оплачен · оплата при получении',
-                          style: TextStyle(
-                            color: paid ? _green : _red,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        if (delivery) ...[
-                          const SizedBox(height: 14),
-                          Text(
-                            addressText,
-                            style: const TextStyle(fontSize: 16, color: _ink),
-                          ),
-                          Text(
-                            [
-                              if ('${d['apartment'] ?? ''}'.isNotEmpty)
-                                'Квартира ${d['apartment']}',
-                              if ('${d['entrance'] ?? ''}'.isNotEmpty)
-                                'Подъезд ${d['entrance']}',
-                              if ('${d['floor'] ?? ''}'.isNotEmpty)
-                                'Этаж ${d['floor']}',
-                            ].join(' · '),
-                            style: const TextStyle(color: _soft, height: 1.6),
-                          ),
-                          if ('${d['delivery_note'] ?? ''}'.isNotEmpty)
-                            Text(
-                              '${d['delivery_note']}',
-                              style: const TextStyle(color: _ink),
+                        Flexible(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.only(top: 10, right: 6),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 12,
+                                  runSpacing: 4,
+                                  children: [
+                                    Text(
+                                      _statusText(item.status),
+                                      style: const TextStyle(
+                                        color: _soft,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      _staffMoney(item.amountTotal),
+                                      style: const TextStyle(
+                                        color: _ink,
+                                        fontSize: 24,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const Divider(
+                                  height: 24,
+                                  color: Color(0x24516D85),
+                                ),
+                                Row(
+                                  children: [
+                                    Icon(
+                                      payment.cash
+                                          ? Icons.payments_outlined
+                                          : Icons.receipt_outlined,
+                                      size: 18,
+                                      color: paymentInk,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        payment.label,
+                                        style: TextStyle(
+                                          color: paymentInk,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (points > 0 &&
+                                    item.status != 'cancelled') ...[
+                                  const SizedBox(height: 4),
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 26),
+                                    child: Text(
+                                      '${payment.confirmed ? 'Списано баллов' : 'Баллы в заказе'} · $points'
+                                      '${discount != null && discount > 0 ? ' (−${_staffMoney(discount.toDouble() / 100)})' : ''}',
+                                      style: const TextStyle(color: _soft),
+                                    ),
+                                  ),
+                                ],
+                                const Divider(
+                                  height: 26,
+                                  color: Color(0x24516D85),
+                                ),
+                                const Text(
+                                  'Состав заказа',
+                                  style: TextStyle(
+                                    color: _soft,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                if (lines.isEmpty)
+                                  const Text('Состав не указан'),
+                                ...lines.map(_recipeLine),
+                                if (comment != null && comment.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: Text('Пожелания · $comment'),
+                                  ),
+                                const Divider(
+                                  height: 26,
+                                  color: Color(0x24516D85),
+                                ),
+                                Row(
+                                  children: [
+                                    Icon(
+                                      item.isDelivery
+                                          ? Icons.delivery_dining_rounded
+                                          : Icons.storefront_outlined,
+                                      color: _soft,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        item.isDelivery
+                                            ? 'Доставка'
+                                            : 'Самовывоз',
+                                        style: const TextStyle(
+                                          color: _ink,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (item.isDelivery) ...[
+                                  if (addressText?.isNotEmpty == true)
+                                    Text(
+                                      addressText!,
+                                      style: const TextStyle(color: _ink),
+                                    ),
+                                  if (addressDetails.isNotEmpty)
+                                    Text(
+                                      addressDetails,
+                                      style: const TextStyle(color: _soft),
+                                    ),
+                                  if ('${data['delivery_note'] ?? ''}'
+                                      .isNotEmpty)
+                                    Text('${data['delivery_note']}'),
+                                  Text(
+                                    data['courier_name'] == null
+                                        ? 'Курьер не назначен'
+                                        : 'Курьер · ${data['courier_name']}',
+                                    style: const TextStyle(color: _soft),
+                                  ),
+                                ],
+                                if (customer.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: Text(
+                                      customer,
+                                      style: const TextStyle(color: _soft),
+                                    ),
+                                  ),
+                                if ((item.clientPoints ?? 0) > 0)
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: TextButton(
+                                      onPressed: canSpend
+                                          ? () {
+                                              Navigator.pop(dialogContext);
+                                              _openClientSpend(item);
+                                            }
+                                          : null,
+                                      child: Text(
+                                        'Баланс клиента · ${item.clientPoints} баллов',
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
-                          const SizedBox(height: 10),
-                          Text(
-                            d['courier_name'] == null
-                                ? 'Курьер не назначен'
-                                : 'Курьер: ${d['courier_name']}',
-                            style: const TextStyle(color: _soft),
-                          ),
-                        ],
-                        const SizedBox(height: 14),
-                        Text(
-                          '${item.clientName} · ${item.clientPhone}',
-                          style: const TextStyle(color: _soft),
-                        ),
-                        if ((d['redeem_points'] as num? ?? 0) > 0)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: Text(
-                              'Баллы: ${d['redeem_points']} · скидка ${_staffMoney((d['discount_kopeks'] as num).toDouble() / 100)}',
-                              style: const TextStyle(color: _green),
-                            ),
-                          ),
-                        const SizedBox(height: 14),
-                        Text(
-                          'Итого: ${_staffMoney(item.amountTotal)}',
-                          style: const TextStyle(
-                            color: _ink,
-                            fontSize: 19,
-                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                        if (item.clientPoints != null && item.clientPoints! > 0)
-                          TextButton(
-                            onPressed: !_updating && item.clientId != null
-                                ? () {
-                                    Navigator.pop(ctx);
-                                    _openClientSpend(item);
-                                  }
-                                : null,
-                            child: Text('${item.clientPoints} баллов'),
-                          ),
                       ],
                     ),
                   ),
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -2176,13 +2241,21 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
     );
   }
 
-  Widget _orderCard(_PreorderItem item, int index) {
+  Widget _orderCard(_PreorderItem item) {
     final d = item.details;
     final delivery = item.isDelivery;
     final onWay = d['delivery_phase'] == 'on_way';
-    final timing = ticketTime(status: item.status, onWay: onWay, waiting: d['time_offer'] is Map,
-      now: DateTime.now(), deadline: onWay ? _parseLocalDate(d['estimated_delivery_to']?.toString()) : _deadlineOf(item),
-      readyAt: _parseLocalDate(d['ready_at']?.toString()));
+    final deadline = onWay
+        ? _parseLocalDate(d['estimated_delivery_to']?.toString())
+        : _deadlineOf(item);
+    final timing = ticketTime(
+      status: item.status,
+      onWay: onWay,
+      waiting: d['time_offer'] is Map,
+      now: DateTime.now(),
+      deadline: deadline,
+      readyAt: _parseLocalDate(d['ready_at']?.toString()),
+    );
     final action = d['time_offer'] is Map
         ? 'Изменить время'
         : item.status == 'new'
@@ -2199,16 +2272,37 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
         : delivery && item.status == 'ready'
         ? 'Готов · ожидает курьера'
         : _statusText(item.status);
-    final stage=QueueStage.values.firstWhere((s)=>s.code==item.status);
-    return QueueTicket(id:item.id,stage:stage,state:state,channel:delivery?'Доставка':'Самовывоз',
-      slot:item.pickupLabel,timing:timing,lines:_composition(item),details:()=>_showOrderDetails(item),
-      courier:delivery?d['courier_name']?.toString():null,action:action,showActions:!onWay,
-      proceed:_updating?null:(){
-        if(item.status=='new'){_acceptWithPrepareTime(item);}
-        else if(item.status=='in_work'){_setStatus(item,'ready');}
-        else if(delivery){_changeCourier(item);}else{_completePreorder(item);}
-      },cancelLabel:item.status=='new'?'Отказать':'Отменить',
-      cancel:_updating?null:()=>_cancelPreorderWithReason(item));
+    final stage = QueueStage.values.firstWhere((s) => s.code == item.status);
+    return QueueTicket(
+      id: item.id,
+      stage: stage,
+      state: state,
+      channel: delivery ? 'Доставка' : 'Самовывоз',
+      slot: deadline == null ? item.pickupLabel : TimeOfDay.fromDateTime(deadline).format(context),
+      cookingDeadline: d['time_offer'] is Map ? null : deadline,
+      timing: timing ?? (item.status == 'in_work' && deadline == null ? 'Время готовности не задано' : null),
+      total: item.amountTotal == null ? null : _staffMoney(item.amountTotal),
+      lines: _composition(item),
+      details: () => _showOrderDetails(item),
+      courier: delivery ? d['courier_name']?.toString() : null,
+      action: action,
+      showActions: !onWay,
+      proceed: _updating
+          ? null
+          : () {
+              if (item.status == 'new') {
+                _acceptWithPrepareTime(item);
+              } else if (item.status == 'in_work') {
+                _setStatus(item, 'ready');
+              } else if (delivery) {
+                _changeCourier(item);
+              } else {
+                _completePreorder(item);
+              }
+            },
+      cancelLabel: item.status == 'new' ? 'Отказать' : 'Отменить',
+      cancel: _updating ? null : () => _cancelPreorderWithReason(item),
+    );
   }
 
   Widget _doneRow(_PreorderItem item) {
@@ -2310,13 +2404,17 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
     return deadline.difference(DateTime.now()).inMinutes;
   }
 
-  Widget _ordersList(List<_PreorderItem> items) => LayoutBuilder(builder: (_, bounds) {
-    return Column(children: [
-      for (var i=0; i<items.length; i++)
-        Padding(key: ValueKey(items[i].id), padding: const EdgeInsets.only(bottom: 8),
-          child: SizedBox(width: double.infinity, child: _orderCard(items[i], i))),
-    ]);
-  });
+  Widget _ordersList(List<_PreorderItem> items) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (final item in items)
+        Padding(
+          key: ValueKey(item.id),
+          padding: const EdgeInsets.only(bottom: 10),
+          child: _orderCard(item),
+        ),
+    ],
+  );
 
   Widget _emptyState() {
     return _glassSurface(
@@ -2411,14 +2509,6 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
       ),
     );
   }
-
-  Widget _preorderSectionSwitcher() => Material(color:const Color(0xD9FFFFFF),
-    borderRadius:BorderRadius.circular(18),child:Padding(padding:const EdgeInsets.all(4),
-      child:Row(children:[for(var i=0;i<2;i++)Expanded(child:Semantics(selected:_preorderSection==i,
-        child:TextButton.icon(onPressed:()=>_selectPreorderSection(i),icon:Icon(i==0?Icons.receipt_long_outlined:Icons.tune_rounded,size:18),
-          label:Text(i==0?'Заказы':'Наличие'),style:TextButton.styleFrom(minimumSize:const Size(0,44),
-            backgroundColor:_preorderSection==i?const Color(0xff7044E9):Colors.transparent,
-            foregroundColor:_preorderSection==i?Colors.white:const Color(0xff354F60)))))])));
 
   List<Widget> _availabilityContent() {
     if (_catalogLoading && !_catalogLoaded) {
@@ -2630,85 +2720,51 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
     );
   }
 
-  Widget _availabilitySearch() {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(18),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-        child: Container(
-          height: 46,
-          decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.58),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: Colors.white.withOpacity(0.86)),
-            boxShadow: [
-              BoxShadow(
-                color: _deep.withOpacity(0.035),
-                blurRadius: 13,
-                offset: const Offset(0, 5),
-              ),
-            ],
-          ),
-          child: TextField(
-            key: ValueKey(_catalogStopOnly),
-            onChanged: (value) => setState(() => _catalogQuery = value),
-            decoration: const InputDecoration(
-              hintText: 'Поиск по позициям',
-              hintStyle: TextStyle(
-                color: Color(0xFF8AA2B1),
-                fontSize: 11.8,
-                fontWeight: FontWeight.w700,
-              ),
-              prefixIcon: Icon(CupertinoIcons.search, color: _soft, size: 18),
-              border: InputBorder.none,
-              contentPadding: EdgeInsets.symmetric(vertical: 13),
-            ),
-            style: const TextStyle(
-              color: _ink,
-              fontSize: 12.2,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ),
+  Widget _availabilitySearch() => TextField(
+    controller: _catalogSearchController,
+    onChanged: (value) => setState(() => _catalogQuery = value),
+    decoration: InputDecoration(
+      hintText: 'Поиск по меню',
+      prefixIcon: const Icon(Icons.search_rounded),
+      filled: true,
+      fillColor: Colors.white,
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: Color(0xffDFE5DB)),
       ),
-    );
-  }
+    ),
+  );
 
   Widget _availabilityHero({
     required int availableCount,
     required int stopCount,
   }) {
-    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      ShiftSummary(label:'НАЛИЧИЕ МЕНЮ',icon:Icons.tune_rounded,
-        title:stopCount==0?'Всё в наличии':'В стопе: $stopCount',
-        color:stopCount==0?const Color(0xff8FE2CD):const Color(0xffFFBBC6),
-        summary:'Доступно для заказа: $availableCount'),
-      const SizedBox(height:6),Row(children: [
-        for (final stopped in [false, true]) ...[
-          if (stopped) const SizedBox(width: 8),
-          Expanded(child: Builder(builder: (context) {
-            final selected = _catalogStopOnly == stopped;
-            final ink = stopped ? const Color(0xff963D0A) : const Color(0xff116449);
-            final tint = stopped ? const Color(0xffFFBF80) : const Color(0xff92E6BB);
-            return Semantics(selected: selected, child: Material(
-              clipBehavior: Clip.antiAlias, borderRadius: BorderRadius.circular(16),
-              child: Ink(decoration: BoxDecoration(
-                gradient: LinearGradient(colors: [Color.lerp(Colors.white, tint, selected ? .88 : .32)!, Color.lerp(Colors.white, tint, selected ? .6 : .17)!]),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: ink.withOpacity(selected ? .62 : .16))),
-                child: InkWell(onTap: () => setState(() => _catalogStopOnly = stopped),
-                  child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 48),
-                    child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                        Icon(selected ? Icons.check_circle_rounded : Icons.circle_outlined, size: 16, color: ink),
-                        const SizedBox(width: 5),
-                        Flexible(child: Text(stopped ? 'В стопе · $stopCount' : 'Все позиции · ${_catalogItems.length}',
-                          textAlign: TextAlign.center, style: TextStyle(color: ink, fontWeight: FontWeight.w700))),
-                      ])))))));
-          })),
-        ],
-      ]),
-    ]);
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        for (final stopped in [false, true])
+          ChoiceChip(
+            selected: _catalogStopOnly == stopped,
+            selectedColor: stopped ? const Color(0xffFFE7EB) : const Color(0xffDBF6FF),
+            labelStyle: TextStyle(
+              color: stopped ? const Color(0xff9C2143) : const Color(0xff114B76),
+              fontWeight: FontWeight.w700,
+            ),
+            checkmarkColor: stopped ? const Color(0xff9C2143) : const Color(0xff114B76),
+            shape: const StadiumBorder(),
+            side: const BorderSide(color: Colors.white),
+            backgroundColor: Colors.white,
+            label: Text(
+              stopped
+                  ? 'Стоп-лист · $stopCount'
+                  : 'Всё меню · ${availableCount + stopCount}',
+            ),
+            onSelected: (_) => setState(() => _catalogStopOnly = stopped),
+          ),
+      ],
+    );
   }
 
   Widget _availabilityItemCard(_StaffCatalogItem item) {
@@ -2720,7 +2776,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
       child:Row(children:[Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text(item.name,style:const TextStyle(color:queueInk,fontSize:17,fontWeight:FontWeight.w600)),
         Text(available?'В наличии':'Стоп-лист',style:TextStyle(color:available?const Color(0xff226454):const Color(0xffA82442)))])),
-        if(updating)const CupertinoActivityIndicator(),CupertinoSwitch(value:available,activeTrackColor:_mint,
+        if(updating)const CupertinoActivityIndicator(),CupertinoSwitch(value:available,activeTrackColor:const Color(0xff008B83),
           onChanged:updating?null:(value)=>_setCatalogAvailability(item,value))]))));
   }
 
@@ -2803,180 +2859,268 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> with Single
 
   @override
   Widget build(BuildContext context) {
-    final newItems = _activeItems.where((e) => e.status == 'new').toList();
-    final workItems = _activeItems.where((e) => e.status == 'in_work').toList();
-    final readyItems = _activeItems.where((e) => e.status == 'ready').toList();
-    final doneItems = _filter==QueueStage.issued ? _doneItems.where((o)=>o.status=='completed').toList() : _doneItems.take(8).toList();
+    final inventory = _preorderSection == 1;
+    final history = !inventory && _filter == QueueStage.issued;
+    final sections = {
+      QueueStage.fresh: 'Новые',
+      QueueStage.work: 'Готовятся',
+      QueueStage.ready: 'Готовые',
+    };
+    final orders = {
+      for (final stage in sections.keys)
+        stage: _activeItems.where((item) => item.status == stage.code).toList(),
+    };
+    final activeCount = orders.values.fold(
+      0,
+      (count, items) => count + items.length,
+    );
+    final title = inventory
+        ? 'Наличие'
+        : history
+        ? 'История заказов'
+        : 'Заказы';
+    final refresh = inventory ? _loadCatalog : () => _load();
 
     return Scaffold(
-      backgroundColor: const Color(0xffFCFDFE),
-      body: StaffStripeClock(phase:_stripe,child:Stack(
-        children: [
-          const Positioned.fill(child:DecoratedBox(decoration:BoxDecoration(
-            gradient:LinearGradient(begin:Alignment.topLeft,end:Alignment.bottomRight,
-              colors:[Color(0xffA5DFE5),Color(0xffCEF3ED),Color(0xffE9F5F6),Color(0xffD7EFEF)])))),
-          SafeArea(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 980),
-                child: Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 7),
-                      child: Row(
-                        children: [
-                          _glassHeaderButton(
-                            icon: CupertinoIcons.back,
-                            onPressed: () => Navigator.of(context).maybePop(),
-                          ),
-                          const SizedBox(width: 13),
-                          Expanded(
-                            child: Text(
-                              _preorderSection==0?'Заказы':'Наличие',
-                              style: TextStyle(
-                                color: _ink,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: -0.70,
-                                fontSize: 25,
-                              ),
-                            ),
-                          ),
-                          _glassHeaderButton(
-                            icon: CupertinoIcons.refresh_bold,
-                            onPressed: _preorderSection == 0
-                                ? _load
-                                : _loadCatalog,
-                          ),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      child: (_preorderSection == 0 && _loading)
-                          ? const Center(
-                              child: CupertinoActivityIndicator(radius: 16),
-                            )
-                          : RefreshIndicator(
-                              onRefresh: _preorderSection == 0
-                                  ? _load
-                                  : _loadCatalog,
-                              color: _mint,
-                              backgroundColor: Colors.white,
-                              child: ListView(
-                                physics: const AlwaysScrollableScrollPhysics(
-                                  parent: BouncingScrollPhysics(),
-                                ),
-                                padding: const EdgeInsets.fromLTRB(
-                                  18,
-                                  13,
-                                  18,
-                                  42,
-                                ),
-                                children: [
-                                  _preorderSectionSwitcher(),
-                                  const SizedBox(height: 16),
-                                  AnimatedSwitcher(
-                                    duration: Duration(milliseconds: MediaQuery.disableAnimationsOf(context)?0:180),
-                                    switchInCurve: Curves.easeOutCubic,
-                                    switchOutCurve: Curves.easeInCubic,
-                                    transitionBuilder: (child,animation)=>FadeTransition(opacity:animation,child:
-                                      AnimatedBuilder(animation:animation,builder:(ctx,w)=>IgnorePointer(
-                                        ignoring:animation.status==AnimationStatus.reverse,child:w),child:child)),
-                                    child: _preorderSection == 0
-                                        ? Column(
-                                            key: ValueKey('orders:${_filter?.code}:${_items.map((o)=>'${o.id}/${o.status}').join(',')}'),
-                                            children: [
-                                              if (_error == null || _items.isNotEmpty) ...[
-                                                Row(children:[Icon(_pollFailed?Icons.sync_problem:Icons.sync,size:16,color:_pollFailed?Colors.deepOrange:const Color(0xff11775F)),
-                                                  const SizedBox(width:6),Expanded(child:Text(_pollFailed?'Нет обновления · повторим автоматически':_ordersSynced==null?'Получаем заказы…':'Автообновление · каждые 20 с · сверено в ${TimeOfDay.fromDateTime(_ordersSynced!).format(context)}',
-                                                    style:const TextStyle(fontSize:12,color:Color(0xff475760))))]),
-                                                _heroCard()],
-                                              _errorBanner(),
-                                              
-                                              if (_filter!=null && !_items.any((o)=>o.status==_filter!.code))
-                                                Padding(padding:const EdgeInsets.all(20),child:Text('Заказов в статусе «${_filter!.title}» нет')),
-                                              if (_filter==null || _filter==QueueStage.fresh)
-                                                _flowSection(title:'Принять заказ',status:'new',items:newItems),
-                                              if (_filter==null || _filter==QueueStage.work || _filter==QueueStage.ready)
-                                                LayoutBuilder(builder: (context, bounds) {
-                                                  final columns = <Widget>[
-                                                    if (_filter != QueueStage.ready && workItems.isNotEmpty)
-                                                      _ordersList(workItems),
-                                                    if (_filter != QueueStage.work && readyItems.isNotEmpty)
-                                                      _ordersList(readyItems),
-                                                  ];
-                                                  final minWidth = 160 * MediaQuery.textScalerOf(context).scale(14) / 14;
-                                                  if (columns.length == 2 && bounds.maxWidth >= minWidth * 2 + 8) {
-                                                    final rows = workItems.length > readyItems.length ? workItems.length : readyItems.length;
-                                                    return Column(children: [
-                                                      for (var i = 0; i < rows; i++)
-                                                        Padding(padding: const EdgeInsets.only(bottom: 8),
-                                                          child: IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                                                            Expanded(child: i < workItems.length ? _orderCard(workItems[i], i) : const SizedBox.shrink()),
-                                                            const SizedBox(width: 8),
-                                                            Expanded(child: i < readyItems.length ? _orderCard(readyItems[i], i) : const SizedBox.shrink()),
-                                                          ]))),
-                                                    ]);
-                                                  }
-                                                  return Column(children: columns);
-                                                }),
-                                              if ((_filter==null || _filter==QueueStage.issued) && doneItems.isNotEmpty)...[
-                                                const SizedBox(height:20), Align(alignment:Alignment.centerLeft,child:Text(
-                                                  _filter==QueueStage.issued?'Выдан':'Последние заказы',style:const TextStyle(fontSize:18,fontWeight:FontWeight.w800))),
-                                                for(final item in doneItems) QueueHistory(id:item.id,status:item.status,
-                                                  label:_statusText(item.status),name:item.clientName,onTap:()=>_showOrderDetails(item)),
-                                              ],
-                                            ],
-                                          )
-                                        : Column(
-                                            key: const ValueKey(
-                                              'availability-v4',
-                                            ),
-                                            children: _availabilityContent(),
-                                          ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      )),
-    );
-  }
-
-  Widget _glassHeaderButton({
-    required IconData icon,
-    required VoidCallback onPressed,
-  }) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          width: 46,
-          height: 46,
-          decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.60),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withOpacity(0.86)),
-            boxShadow: [
-              BoxShadow(
-                color: _deep.withOpacity(0.045),
-                blurRadius: 15,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: IconButton(
-            padding: EdgeInsets.zero,
-            onPressed: onPressed,
-            icon: Icon(icon, size: 21, color: _ink),
+      backgroundColor: const Color(0xffEEF4FF),
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xffE7EFFF), Color(0xffF3F0FF), Color(0xffE2FAF6)],
           ),
         ),
+        child: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: Row(
+                    children: [
+                      IconButton(
+                        tooltip: 'Назад',
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          widget.establishmentName,
+                          style: const TextStyle(
+                            color: Color(0xff586059),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Обновить',
+                        onPressed: refresh,
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
+                  child: Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 9,
+                    runSpacing: 4,
+                    children: [
+                      for (final entry in [
+                        (
+                          label: 'Заказы',
+                          icon: Icons.receipt_long_outlined,
+                          selected: !inventory && !history,
+                          index: 0,
+                        ),
+                        (
+                          label: 'История',
+                          icon: Icons.history_rounded,
+                          selected: history,
+                          index: 1,
+                        ),
+                        (
+                          label: 'Наличие',
+                          icon: Icons.inventory_2_outlined,
+                          selected: inventory,
+                          index: 2,
+                        ),
+                      ])
+                        TextButton.icon(
+                          onPressed: () {
+                            setState(
+                              () => _filter = entry.index == 1
+                                  ? QueueStage.issued
+                                  : null,
+                            );
+                            _selectPreorderSection(entry.index == 2 ? 1 : 0);
+                          },
+                          icon: Icon(entry.icon, size: 16),
+                          label: Text(entry.label),
+                          style: TextButton.styleFrom(
+                            backgroundColor: entry.selected
+                                ? const Color(0xffEEF0F8)
+                                : Colors.transparent,
+                            foregroundColor: entry.selected
+                                ? const Color(0xff344578)
+                                : const Color(0xff535969),
+                            minimumSize: const Size(0, 44),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1, color: Color(0xffE1E5DD)),
+                Expanded(
+                  child: RefreshIndicator(
+                    onRefresh: refresh,
+                    child: ListView(
+                      key: ValueKey(title),
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(20, 22, 20, 36),
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(
+                            color: Color(0xff252721),
+                            fontSize: 34,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -1.2,
+                          ),
+                        ),
+                        if (!inventory && _pollFailed && _error == null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              children: [
+                                Text(
+                                  _items.isEmpty
+                                      ? 'Очередь недоступна'
+                                      : 'Показаны последние загруженные заказы',
+                                  style: const TextStyle(color: Color(0xff785228)),
+                                ),
+                                TextButton(onPressed: () => _load(), child: const Text('Обновить')),
+                              ],
+                            ),
+                          ),
+                        if (!inventory && !history) ...[
+                          const SizedBox(height: 12),
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            spacing: 7,
+                            runSpacing: 5,
+                            children: [
+                              for (final entry in sections.entries)
+                                ChoiceChip(
+                                  showCheckmark: false,
+                                  shape: const StadiumBorder(),
+                                  side: BorderSide(
+                                    color: queueStageColor(entry.key)
+                                        .withValues(
+                                          alpha: _filter == entry.key
+                                              ? .45
+                                              : .13,
+                                        ),
+                                  ),
+                                  backgroundColor: queueStageColor(entry.key)
+                                      .withValues(alpha: .055),
+                                  selectedColor: queueStageColor(entry.key)
+                                      .withValues(alpha: .14),
+                                  labelStyle: TextStyle(
+                                    color: queueStageColor(entry.key),
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                  selected: _filter == entry.key,
+                                  avatar: Icon(
+                                    entry.key.icon,
+                                    size: 16,
+                                    color: queueStageColor(entry.key),
+                                  ),
+                                  label: Text(
+                                    '${entry.value} · ${orders[entry.key]!.length}',
+                                  ),
+                                  onSelected: (selected) => setState(
+                                    () => _filter = selected ? entry.key : null,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+                        if (inventory)
+                          ..._availabilityContent()
+                        else if (_loading)
+                          const Center(child: CupertinoActivityIndicator())
+                        else ...[
+                          _errorBanner(),
+                          if (history) ...[
+                            if (_doneItems.isEmpty)
+                              const Text('История пока пуста'),
+                            for (final item in _doneItems)
+                              QueueHistory(
+                                id: item.id,
+                                status: item.status,
+                                label: _statusText(item.status),
+                                name: item.clientName,
+                                amount: _staffMoney(item.amountTotal),
+                                onTap: () => _showOrderDetails(item),
+                              ),
+                          ] else ...[
+                            if (activeCount == 0 && _error == null && !_pollFailed)
+                              const Text('Активных заказов пока нет')
+                            else if (_filter != null &&
+                                orders[_filter]?.isEmpty == true)
+                              const Text('В этой очереди пока нет заказов'),
+                            for (final entry in sections.entries)
+                              if ((_filter == null || _filter == entry.key) &&
+                                  orders[entry.key]!.isNotEmpty) ...[
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    top: 8,
+                                    bottom: 10,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        entry.key.icon,
+                                        size: 20,
+                                        color: const Color(0xff414437),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          '${entry.value} · ${orders[entry.key]!.length}',
+                                          style: TextStyle(
+                                            color: const Color(0xff414437),
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                _ordersList(orders[entry.key]!),
+                              ],
+                          ],
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
       ),
     );
   }
