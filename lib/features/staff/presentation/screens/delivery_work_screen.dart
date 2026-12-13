@@ -72,8 +72,8 @@ class _DeliveryWorkScreenState extends State<DeliveryWorkScreen>
     try {
       final data = await _api.request(
         _courier
-            ? '/courier/deliveries'
-            : '/staff/deliveries?establishment_id=${widget.establishmentId}',
+            ? '/courier/deliveries?offline_v4=true'
+            : '/staff/deliveries?establishment_id=${widget.establishmentId}&offline_v4=true',
       );
       if (!mounted) return;
       setState(() {
@@ -214,7 +214,9 @@ class _DeliveryWorkScreenState extends State<DeliveryWorkScreen>
     if (id != null)
       await _run(() async {
         await _api.request(
-          '/staff/deliveries/${r['id']}/assign',
+          r['offline_delivery'] == true
+              ? '/staff/offline-deliveries/${r['id']}/assign'
+              : '/staff/deliveries/${r['id']}/assign',
           data: {'courier_id': id},
         );
       });
@@ -302,7 +304,107 @@ class _DeliveryWorkScreenState extends State<DeliveryWorkScreen>
     });
   }
 
+  Future<void> _offlineStep(Map r, String action) async {
+    final s = r['offline_settlement'];
+    if (s is! Map ||
+        s['amount_kopeks'] is! int ||
+        !['cash', 'terminal'].contains(s['method']))
+      return;
+    final amount = s['amount_kopeks'] as int;
+    String reference = '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          action == 'pickup'
+              ? 'Заказ у вас?'
+              : 'Подтверждение оплаты и передачи',
+        ),
+        content: action == 'pickup'
+            ? const Text('Подтвердите получение заказа.')
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Получено: ${_v4Money(amount)}. Подтверждайте только после фактической оплаты и передачи заказа.',
+                  ),
+                  if (amount > 0)
+                    TextField(
+                      maxLength: 200,
+                      decoration: const InputDecoration(
+                        labelText: 'Номер чека',
+                      ),
+                      onChanged: (v) => reference = v.trim(),
+                    ),
+                ],
+              ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Подтвердить'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || ok != true) return;
+    if (action != 'pickup' && amount > 0 && reference.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Укажите номер чека')));
+      return;
+    }
+    await _run(() async {
+      await _api.request(
+        '/courier/offline-deliveries/${r['id']}/${action == 'pickup' ? 'pickup' : 'complete'}',
+        data: action == 'pickup'
+            ? <String, dynamic>{}
+            : {'amount_kopeks': amount, 'receipt_reference': reference},
+      );
+    });
+  }
+
+  String _v4Money(dynamic value) =>
+      value is num ? '${(value / 100).toStringAsFixed(2)} ₽' : '—';
+
+  Widget _v4Settlement(Map r) {
+    final s = r['offline_settlement'];
+    if (s is! Map) return const SizedBox.shrink();
+    return FutureGlass(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            s['method'] == 'terminal'
+                ? 'Оплата терминалом'
+                : 'Оплата наличными',
+            style: const TextStyle(
+              fontWeight: FontWeight.w800,
+              color: futureInk,
+            ),
+          ),
+          Text(
+            s['collected'] == true
+                ? 'Оплата подтверждена'
+                : 'К получению: ${_v4Money(s['amount_kopeks'])}',
+          ),
+          if (s['method'] == 'cash' && s['tendered_kopeks'] != null)
+            Text(
+              'Купюра: ${_v4Money(s['tendered_kopeks'])} · Сдача: ${_v4Money(s['change_kopeks'])}',
+            ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _step(Map r, String action) async {
+    if (r['offline_delivery'] == true) {
+      await _offlineStep(r, action);
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -369,6 +471,7 @@ class _DeliveryWorkScreenState extends State<DeliveryWorkScreen>
         status = '${r['preorder_status']}';
     final cancelled =
         status == 'cancelled' ||
+        status == 'expired' ||
         ['refunded', 'canceled'].contains(r['state']) ||
         r['desired_action'] == 'cancel';
     final pickup = r['pickup_location'] is Map
@@ -618,6 +721,10 @@ class _DeliveryWorkScreenState extends State<DeliveryWorkScreen>
               ],
             ),
           ),
+          if (r['offline_delivery'] == true) ...[
+            const SizedBox(height: 12),
+            _v4Settlement(r),
+          ],
           if (!done && !cancelled) ...[
             const SizedBox(height: 14),
             if (_courier)
@@ -680,6 +787,19 @@ class _DeliveryWorkScreenState extends State<DeliveryWorkScreen>
           style: const TextStyle(fontWeight: FontWeight.w900, color: futureInk),
         ),
         actions: [
+          if (widget.establishmentId == 2)
+            IconButton(
+              tooltip: 'Выдача напитков',
+              icon: const Icon(Icons.local_cafe),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => _StaffDrinkPage(
+                    api: _api,
+                    establishmentId: widget.establishmentId!,
+                  ),
+                ),
+              ),
+            ),
           if (_courier && !widget.courierLogin)
             IconButton(
               onPressed: _busy ? null : _claim,
@@ -690,6 +810,16 @@ class _DeliveryWorkScreenState extends State<DeliveryWorkScreen>
             onPressed: () => _load(),
             icon: const Icon(Icons.refresh_rounded),
           ),
+          if (widget.courierLogin)
+            IconButton(
+              tooltip: 'Мои финансы',
+              icon: const Icon(Icons.account_balance_wallet_outlined),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => _CourierPayrollPage(api: _api),
+                ),
+              ),
+            ),
           if (widget.courierLogin)
             IconButton(
               tooltip: 'Выйти',
@@ -820,6 +950,633 @@ class _DeliveryWorkScreenState extends State<DeliveryWorkScreen>
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+// V5.6: courier-only payroll screen; all amounts are server-authoritative.
+
+// V5.6: courier-only payroll screen; all amounts are server-authoritative.
+class _CourierPayrollPage extends StatefulWidget {
+  const _CourierPayrollPage({required this.api});
+  final DeliveryWorkApi api;
+  @override
+  State<_CourierPayrollPage> createState() => _CourierPayrollPageState();
+}
+
+class _CourierPayrollPageState extends State<_CourierPayrollPage> {
+  Map? _data;
+  bool _busy = false;
+  String? _error;
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  String _rub(dynamic v) =>
+      v is num ? '${(v / 100).toStringAsFixed(2)} ₽' : '—';
+  String _date(dynamic v) {
+    final d = DateTime.tryParse('$v')?.toLocal();
+    if (d == null) return '—';
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(d.day)}.${two(d.month)}.${d.year} ${two(d.hour)}:${two(d.minute)}';
+  }
+
+  List<Map> _rows(String key) => (_data?[key] is List)
+      ? (_data![key] as List).whereType<Map>().toList()
+      : <Map>[];
+  List<Map> _cashHistory() {
+    final cash = _data?['cash'];
+    final history = cash is Map ? cash['history'] : null;
+    return history is List ? history.whereType<Map>().toList() : <Map>[];
+  }
+
+  Future<void> _load({String? action, int? shiftId}) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      if (action != null) {
+        await widget.api.request(
+          '/courier/payroll/$action',
+          data: action == 'start'
+              ? <String, dynamic>{}
+              : <String, dynamic>{'shift_id': shiftId},
+        );
+      }
+      final result = await widget.api.request('/courier/payroll');
+      if (mounted) setState(() => _data = result);
+    } catch (_) {
+      if (mounted)
+        setState(
+          () => _error =
+              'Не удалось обновить финансы. Обновите данные перед повторной операцией.',
+        );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _end(int id) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Завершить смену?'),
+        content: const Text(
+          'Убедитесь, что все доставки завершены. Начисления рассчитываются сервером.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Завершить'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && ok == true) await _load(action: 'end', shiftId: id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rate = _data?['rate'];
+    final balance = _data?['balance'];
+    final shifts = _rows('shifts');
+    final open = shifts.where((s) => s['ended_at'] == null).toList();
+    final current = open.isEmpty ? null : open.first;
+    final enabled = rate is Map && rate['enabled'] == true;
+    final canAct = !_busy && _error == null && _data != null;
+    return Scaffold(
+      backgroundColor: const Color(0xFFF2FAFF),
+      appBar: AppBar(
+        title: const Text('Мои финансы'),
+        actions: [
+          IconButton(
+            tooltip: 'Мотивация',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => _CourierMotivationPage(api: widget.api),
+              ),
+            ),
+            icon: const Icon(Icons.emoji_events),
+          ),
+          IconButton(
+            onPressed: _busy ? null : () => _load(),
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: () => _load(),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          children: [
+            if (_busy) const LinearProgressIndicator(),
+            if (_error != null)
+              Text(_error!, style: const TextStyle(color: Colors.red)),
+            if (_data != null) ...[
+              FutureGlass(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('К выплате'),
+                    Text(
+                      _rub(balance is Map ? balance['balance_kopeks'] : null),
+                      style: const TextStyle(
+                        fontSize: 32,
+                        fontWeight: FontWeight.w900,
+                        color: futureInk,
+                      ),
+                    ),
+                    Text(
+                      'Начислено: ${_rub(balance is Map ? balance['earned_kopeks'] : null)}',
+                    ),
+                    Text(
+                      'Выплачено: ${_rub(balance is Map ? balance['paid_kopeks'] : null)}',
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              FutureGlass(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      current == null
+                          ? 'Смена не открыта'
+                          : 'Смена открыта с ${_date(current['started_at'])}',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    if (!enabled)
+                      const Text('Финансовый модуль пока не активирован'),
+                    Text(
+                      'За смену: ${_rub(current != null
+                          ? current['shift_kopeks']
+                          : rate is Map
+                          ? rate['shift_kopeks']
+                          : null)}',
+                    ),
+                    Text(
+                      'За доставку: ${_rub(current != null
+                          ? current['delivery_kopeks']
+                          : rate is Map
+                          ? rate['delivery_kopeks']
+                          : null)}',
+                    ),
+                    const SizedBox(height: 12),
+                    if (current == null)
+                      FilledButton(
+                        onPressed: canAct && enabled
+                            ? () => _load(action: 'start')
+                            : null,
+                        child: const Text('Начать смену'),
+                      )
+                    else
+                      FilledButton(
+                        onPressed: canAct && current['id'] is int
+                            ? () => _end(current['id'] as int)
+                            : null,
+                        child: const Text('Завершить смену'),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              FutureGlass(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Статистика заработка',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    if (_rows('periods').isEmpty)
+                      const Text('Статистика недоступна'),
+                    for (final period in _rows('periods'))
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text('Последние ${period['days']} дн.'),
+                        subtitle: Text(
+                          'Смены: ${period['shifts']} · Доставки: ${period['deliveries']}',
+                        ),
+                        trailing: Text(_rub(period['earned_kopeks'])),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              FutureGlass(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Наличные клиентов',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    if (_data?['cash'] is Map) ...[
+                      const Text('Осталось сдать'),
+                      Text(
+                        _rub(_data!['cash']['outstanding']),
+                        style: const TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text('Получено: ${_rub(_data!['cash']['received'])}'),
+                      Text('Сдано: ${_rub(_data!['cash']['returned'])}'),
+                      const Divider(),
+                      const Text('История сдачи наличных'),
+                      if (_cashHistory().isEmpty)
+                        const Text('Операций пока нет'),
+                      for (final entry in _cashHistory())
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(_rub(entry['amount_kopeks'])),
+                          subtitle: Text(
+                            '${_date(entry['created_at'])} · ${entry['reference'] ?? ''}',
+                          ),
+                        ),
+                    ] else
+                      const Text('Данные о наличных недоступны'),
+                    const Text(
+                      'Наличные клиентов не входят в заработную плату.',
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Начисления',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              if (_rows('accruals').isEmpty) const Text('Начислений пока нет'),
+              for (final a in _rows('accruals'))
+                ListTile(
+                  title: Text(
+                    a['kind'] == 'shift'
+                        ? 'Рабочая смена'
+                        : a['kind'] == 'delivery'
+                        ? 'Доставка'
+                        : 'Начисление',
+                  ),
+                  subtitle: Text(_date(a['created_at'])),
+                  trailing: Text(_rub(a['amount_kopeks'])),
+                ),
+              const Text(
+                'Выплаты',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              if (_rows('payouts').isEmpty) const Text('Выплат пока нет'),
+              for (final a in _rows('payouts'))
+                ListTile(
+                  title: Text(_rub(a['amount_kopeks'])),
+                  subtitle: Text(_date(a['created_at'])),
+                ),
+              const Text(
+                'История смен',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              for (final s in shifts)
+                ListTile(
+                  title: Text(_date(s['started_at'])),
+                  subtitle: Text(
+                    s['ended_at'] == null
+                        ? 'Открыта'
+                        : 'Завершена: ${_date(s['ended_at'])}',
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CourierMotivationPage extends StatefulWidget {
+  const _CourierMotivationPage({required this.api});
+  final DeliveryWorkApi api;
+  @override
+  State<_CourierMotivationPage> createState() => _CourierMotivationPageState();
+}
+
+class _CourierMotivationPageState extends State<_CourierMotivationPage> {
+  Map? data;
+  bool busy = false;
+  bool failed = false;
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      failed = false;
+    });
+    try {
+      final result = await widget.api.request('/courier/motivation');
+      if (mounted) setState(() => data = result);
+    } catch (_) {
+      if (mounted)
+        setState(() {
+          failed = true;
+          data = null;
+        });
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  String money(dynamic value) =>
+      value is num ? '${(value / 100).toStringAsFixed(2)} ₽' : '—';
+  Widget tile(IconData icon, String label, String value, String detail) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: FutureGlass(
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(icon, color: const Color(0xFF0BAEBB)),
+            title: Text(label),
+            subtitle: Text(detail),
+            trailing: Text(
+              value,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+            ),
+          ),
+        ),
+      );
+  @override
+  Widget build(BuildContext context) {
+    final current = data?['current_shift'];
+    final config = data?['config'];
+    final enabled = data?['enabled'] == true;
+    final history = data?['history'];
+    final shift = current is Map ? current : <String, dynamic>{};
+    final goal = shift['goal'] is num ? shift['goal'] as num : 0;
+    final count = shift['deliveries'] is num ? shift['deliveries'] as num : 0;
+    final rate = config is Map ? config['cashback_bps'] : null;
+    return Scaffold(
+      backgroundColor: const Color(0xFFF2FAFF),
+      appBar: AppBar(
+        title: const Text('Моя мотивация'),
+        actions: [
+          IconButton(
+            onPressed: busy ? null : load,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          children: [
+            if (busy) const LinearProgressIndicator(),
+            if (failed)
+              const Text(
+                'Не удалось загрузить мотивацию. Потяните экран вниз для повтора.',
+              ),
+            if (data != null && !enabled)
+              FutureGlass(
+                child: const Text('Программа мотивации пока не активирована.'),
+              ),
+            if (enabled) ...[
+              FutureGlass(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Цель на смену',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    if (current == null)
+                      const Text('Начните рабочую смену в разделе финансов.')
+                    else ...[
+                      Text(
+                        goal > 0
+                            ? '$count / $goal доставок'
+                            : '$count доставок',
+                        style: const TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      if (goal > 0)
+                        LinearProgressIndicator(
+                          value: (count / goal).clamp(0.0, 1.0).toDouble(),
+                        ),
+                      if (shift['goal_reached'] == true)
+                        const Text('Цель достигнута!'),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              tile(
+                Icons.local_cafe,
+                'Бесплатные напитки',
+                '${shift['drinks_remaining'] ?? 0}',
+                'Выдачу подтверждает сотрудник заведения',
+              ),
+              tile(
+                Icons.percent,
+                'Персональный кешбэк',
+                rate is num ? '${rate / 100}%' : '—',
+                'Настроенная ставка; условия начисления зависят от канала покупки',
+              ),
+              tile(
+                Icons.emoji_events,
+                'Расчётная премия',
+                money(shift['tier_kopeks']),
+                'Предварительный расчёт, не выплата',
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'История смен',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              if (history is List)
+                for (final item in history.whereType<Map>())
+                  ListTile(
+                    title: Text('Смена №${item['shift_id']}'),
+                    subtitle: Text('Доставок: ${item['deliveries']}'),
+                    trailing: Text(
+                      item['shift_closed'] == true ? 'Завершена' : 'Открыта',
+                    ),
+                  ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StaffDrinkPage extends StatefulWidget {
+  const _StaffDrinkPage({required this.api, required this.establishmentId});
+  final DeliveryWorkApi api;
+  final int establishmentId;
+  @override
+  State<_StaffDrinkPage> createState() => _StaffDrinkPageState();
+}
+
+class _StaffDrinkPageState extends State<_StaffDrinkPage> {
+  Map? data;
+  bool busy = false;
+  bool uncertain = false;
+  Map? pending;
+  String message = '';
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    if (busy || uncertain) return;
+    setState(() {
+      busy = true;
+      message = '';
+    });
+    try {
+      final r = await widget.api.request(
+        '/staff/motivation/shifts?establishment_id=${widget.establishmentId}',
+      );
+      if (mounted) setState(() => data = r);
+    } catch (_) {
+      if (mounted)
+        setState(() {
+          data = null;
+          message = 'Не удалось загрузить смены';
+        });
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> issue(Map row) async {
+    if (busy) return;
+    if (!uncertain) {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Подтвердить выдачу напитка?'),
+          content: Text('${row['name']}'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Выдан'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || yes != true || busy) return;
+      pending = row;
+    }
+    final p = pending!;
+    setState(() {
+      busy = true;
+      message = '';
+    });
+    try {
+      await widget.api.request(
+        '/staff/motivation/drink',
+        data: {'shift_id': p['shift_id'], 'operation_id': p['operation_id']},
+      );
+      if (!mounted) return;
+      setState(() {
+        uncertain = false;
+        pending = null;
+        data = null;
+        busy = false;
+      });
+      await load();
+    } catch (_) {
+      if (mounted)
+        setState(() {
+          uncertain = true;
+          message =
+              'Выдача не подтверждена. Повторите ту же операцию, не выдавая второй напиток.';
+        });
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = data?['shifts'];
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Бесплатные напитки'),
+        actions: [
+          IconButton(
+            onPressed: busy || uncertain ? null : load,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (busy) const LinearProgressIndicator(),
+          if (message.isNotEmpty) Text(message),
+          if (uncertain && pending != null)
+            FilledButton(
+              onPressed: busy ? null : () => issue(pending!),
+              child: const Text('Повторить подтверждение'),
+            ),
+          if (data?['enabled'] == false)
+            const Text('Мотивация пока не активирована'),
+          if (data?['enabled'] == true && rows is List && rows.isEmpty)
+            const Text('Нет открытых смен'),
+          if (rows is List)
+            for (final row in rows.whereType<Map>())
+              FutureGlass(
+                child: ListTile(
+                  leading: const Icon(Icons.local_cafe),
+                  title: Text('${row['name']}'),
+                  subtitle: Text('Доступно: ${row['drinks_remaining']}'),
+                  trailing: FilledButton(
+                    onPressed:
+                        busy ||
+                            uncertain ||
+                            (row['drinks_remaining'] is! num) ||
+                            row['drinks_remaining'] <= 0
+                        ? null
+                        : () => issue(row),
+                    child: const Text('Выдать'),
+                  ),
+                ),
+              ),
+        ],
       ),
     );
   }

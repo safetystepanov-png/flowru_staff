@@ -75,9 +75,8 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
 
   // FLOWRU_AVAILABILITY_PREMIUM_V2_20260909
 
-
   Timer? _clockTicker;
-  bool _pollFailed=false;
+  bool _pollFailed = false;
   Timer? _urgencyTicker;
   StreamSubscription<RemoteMessage>? _cancelSubscription;
   Set<String> _rememberedActive = {};
@@ -87,8 +86,15 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
   void initState() {
     super.initState();
     _clockTicker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _preorderSection == 0 && _filter != QueueStage.issued &&
-          _items.any((order) => order.status == 'in_work' || order.status == 'new' || order.status == 'ready')) {
+      if (mounted &&
+          _preorderSection == 0 &&
+          _filter != QueueStage.issued &&
+          _items.any(
+            (order) =>
+                order.status == 'in_work' ||
+                order.status == 'new' ||
+                order.status == 'ready',
+          )) {
         setState(() {});
       }
     });
@@ -98,7 +104,9 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
 
     if (Firebase.apps.isNotEmpty) {
       _cancelSubscription = FirebaseMessaging.onMessage.listen((message) {
-        if (message.data['type'] == 'preorder_cancelled' && '${message.data['establishment_id']}' == '${widget.establishmentId}') {
+        if (message.data['type'] == 'preorder_cancelled' &&
+            '${message.data['establishment_id']}' ==
+                '${widget.establishmentId}') {
           _load(silent: true);
         }
       });
@@ -354,13 +362,14 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
         '${AppConfig.baseUrl}/api/v1/staff/preorders?establishment_id=${widget.establishmentId}&limit=100',
       );
 
-      var response = await http.get(uri, headers: await _headers()).timeout(const Duration(seconds:15));
+      var response = await http
+          .get(uri, headers: await _headers())
+          .timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 401 || response.statusCode == 403) {
-        response = await http.get(
-          uri,
-          headers: await _headers(forceRefresh: true),
-        ).timeout(const Duration(seconds:15));
+        response = await http
+            .get(uri, headers: await _headers(forceRefresh: true))
+            .timeout(const Duration(seconds: 15));
       }
 
       if (response.statusCode != 200) {
@@ -379,16 +388,14 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
         '${AppConfig.baseUrl}/api/v1/staff/preorders?establishment_id=${widget.establishmentId}&status=cancelled&limit=50',
       );
       try {
-        var cancelledResponse = await http.get(
-          cancelledUri,
-          headers: await _headers(),
-        ).timeout(const Duration(seconds: 5));
+        var cancelledResponse = await http
+            .get(cancelledUri, headers: await _headers())
+            .timeout(const Duration(seconds: 5));
         if (cancelledResponse.statusCode == 401 ||
             cancelledResponse.statusCode == 403) {
-          cancelledResponse = await http.get(
-            cancelledUri,
-            headers: await _headers(forceRefresh: true),
-          ).timeout(const Duration(seconds: 5));
+          cancelledResponse = await http
+              .get(cancelledUri, headers: await _headers(forceRefresh: true))
+              .timeout(const Duration(seconds: 5));
         }
         if (cancelledResponse.statusCode == 200) {
           final cancelledBody =
@@ -418,30 +425,49 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
       }
 
       final preferences = await SharedPreferences.getInstance();
-      _rememberedActive.addAll(preferences.getStringList('flowru_active_preorders_v1:${widget.establishmentId}') ?? []);
-      final previouslyActive = {..._rememberedActive, ..._items
-          .where((e) => ['new', 'in_work', 'ready'].contains(e.status))
-          .map((e) => e.id.toString())};
+      _rememberedActive.addAll(
+        preferences.getStringList(
+              'flowru_active_preorders_v1:${widget.establishmentId}',
+            ) ??
+            [],
+      );
+      final previouslyActive = {
+        ..._rememberedActive,
+        ..._items
+            .where((e) => ['new', 'in_work', 'ready'].contains(e.status))
+            .map((e) => e.id.toString()),
+      };
       final canceledNow = rawItems
           .whereType<Map>()
           .where(
             (e) =>
                 e['status'] == 'cancelled' &&
-                previouslyActive.contains(e['id'].toString()) && !_cancelledByThisScreen.contains(e['id'].toString()),
+                previouslyActive.contains(e['id'].toString()) &&
+                !_cancelledByThisScreen.contains(e['id'].toString()),
           )
           .toList();
       for (final row in canceledNow) {
-        unawaited(StaffCancellationAlerts.receive({'type':'preorder_cancelled',
-          'establishment_id':widget.establishmentId,'preorder_id':row['id']}));
+        unawaited(
+          StaffCancellationAlerts.receive({
+            'type': 'preorder_cancelled',
+            'establishment_id': widget.establishmentId,
+            'preorder_id': row['id'],
+          }),
+        );
       }
-      _rememberedActive = rawItems.whereType<Map>()
-          .where((row) => ['new','in_work','ready'].contains(row['status']))
-          .map((row) => row['id'].toString()).toSet();
-      await preferences.setStringList('flowru_active_preorders_v1:${widget.establishmentId}',_rememberedActive.toList());
+      _rememberedActive = rawItems
+          .whereType<Map>()
+          .where((row) => ['new', 'in_work', 'ready'].contains(row['status']))
+          .map((row) => row['id'].toString())
+          .toSet();
+      await preferences.setStringList(
+        'flowru_active_preorders_v1:${widget.establishmentId}',
+        _rememberedActive.toList(),
+      );
 
       if (!mounted) return;
       setState(() {
-        _pollFailed=false;
+        _pollFailed = false;
         _items = rawItems
             .map(
               (e) => _PreorderItem.fromJson((e as Map).cast<String, dynamic>()),
@@ -452,7 +478,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _pollFailed=true;
+        _pollFailed = true;
         final message = e.toString().replaceFirst('Exception: ', '').trim();
         _loading = false;
         if (!silent)
@@ -721,10 +747,14 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
 
   DateTime? _requestedTimeOf(_PreorderItem item) {
     if (item.pickupType == 'at_time') {
-      return DateTime.tryParse(item.details['pickup_at']?.toString() ?? '')?.toLocal();
+      return DateTime.tryParse(
+        item.details['pickup_at']?.toString() ?? '',
+      )?.toLocal();
     }
     if (item.pickupType == 'in_minutes' && (item.pickupMinutes ?? 0) > 0) {
-      return DateTime.tryParse(item.createdAt)?.toLocal().add(Duration(minutes: item.pickupMinutes!));
+      return DateTime.tryParse(
+        item.createdAt,
+      )?.toLocal().add(Duration(minutes: item.pickupMinutes!));
     }
     return null;
   }
@@ -784,6 +814,74 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
       );
   }
 
+  Future<bool> _v4ConfirmPickupTerminal(_PreorderItem item) async {
+    final s = item.details['offline_settlement'];
+    if (item.establishmentId != 2 ||
+        item.isDelivery ||
+        s is! Map ||
+        s['method'] != 'terminal')
+      return true;
+    if (s['collected'] == true) return true;
+    final amount = s['amount_kopeks'];
+    if (item.status != 'ready' || amount is! int || amount <= 0) {
+      throw Exception('Некорректная сумма или статус заказа');
+    }
+    String reference = '';
+    final receipt = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Подтверждение оплаты терминалом'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Получено: ${(amount / 100).toStringAsFixed(2)} ₽. Подтверждайте только после успешной оплаты.',
+            ),
+            TextField(
+              maxLength: 200,
+              decoration: const InputDecoration(labelText: 'Номер чека'),
+              onChanged: (v) => reference = v.trim(),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () {
+              if (reference.isNotEmpty) Navigator.pop(ctx, reference);
+            },
+            child: const Text('Подтвердить оплату'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || receipt == null) return false;
+    final uri = Uri.parse(
+      '${AppConfig.baseUrl}/api/v1/staff/preorders/${item.id}/offline-receipt',
+    );
+    final body = jsonEncode({
+      'amount_kopeks': amount,
+      'receipt_reference': receipt,
+    });
+    var response = await http.post(
+      uri,
+      headers: await _headers(json: true),
+      body: body,
+    );
+    if (response.statusCode == 401)
+      response = await http.post(
+        uri,
+        headers: await _headers(json: true, forceRefresh: true),
+        body: body,
+      );
+    if (response.statusCode != 200)
+      throw Exception(_statusErrorMessage(response.statusCode, response.body));
+    return mounted;
+  }
+
   Future<void> _setStatus(
     _PreorderItem item,
     String status, {
@@ -795,6 +893,16 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
     Map<String, dynamic>? handoff,
   }) async {
     if (_updating) return;
+    if (status == 'completed' && _v4OfflineDelivery(item)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Офлайн-доставку завершает курьер после подтверждения оплаты.',
+          ),
+        ),
+      );
+      return;
+    }
 
     setState(() {
       _updating = true;
@@ -802,6 +910,8 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
     });
 
     try {
+      if (status == 'completed' && !await _v4ConfirmPickupTerminal(item))
+        return;
       final payload = <String, dynamic>{'status': status, ...?handoff};
       if (prepareMinutes != null) payload['prepare_minutes'] = prepareMinutes;
       if (acceptClientTime) payload['accept_client_time'] = true;
@@ -834,11 +944,16 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
       }
 
       if (response.statusCode != 200) {
-        final detail = _statusErrorMessage(response.statusCode,response.body);
-        await _load(silent:true);
+        final detail = _statusErrorMessage(response.statusCode, response.body);
+        await _load(silent: true);
         if (detail.toLowerCase().contains('отмен')) {
-          unawaited(StaffCancellationAlerts.receive({'type':'preorder_cancelled',
-            'establishment_id':widget.establishmentId,'preorder_id':item.id},force:true));
+          unawaited(
+            StaffCancellationAlerts.receive({
+              'type': 'preorder_cancelled',
+              'establishment_id': widget.establishmentId,
+              'preorder_id': item.id,
+            }, force: true),
+          );
         }
         throw Exception(
           _statusErrorMessage(response.statusCode, response.body),
@@ -1881,18 +1996,37 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
         final name = '${i['name'] ?? ''}'.trim();
         if (name.isEmpty) continue;
         final mods = i['modifiers'];
-        final extra = [if ('${i['variant_name'] ?? ''}'.trim().isNotEmpty) '${i['variant_name']}',
-          if (mods is List) ...mods.whereType<Map>().map((m) => '${m['name'] ?? m['option_name'] ?? ''}').where((s) => s.isNotEmpty)];
-        result.add(TicketLine(int.tryParse('${i['quantity'] ?? 1}'),name,extra.join(' · ')));
+        final extra = [
+          if ('${i['variant_name'] ?? ''}'.trim().isNotEmpty)
+            '${i['variant_name']}',
+          if (mods is List)
+            ...mods
+                .whereType<Map>()
+                .map((m) => '${m['name'] ?? m['option_name'] ?? ''}')
+                .where((s) => s.isNotEmpty),
+        ];
+        result.add(
+          TicketLine(
+            int.tryParse('${i['quantity'] ?? 1}'),
+            name,
+            extra.join(' · '),
+          ),
+        );
       }
       if (result.isNotEmpty) return result;
     }
-    return _flowOrderLines(item).where((s) => !RegExp(
-      r'^(ДОСТАВКА|САМОВЫВОЗ|\[TEST|Квартира:|Подъезд:|Этаж:|Доставка:|Курьеру:)',caseSensitive:false).hasMatch(s))
-      .map((s) => TicketLine.legacy(_staffReadableOrderLine(s))).toList();
+    return _flowOrderLines(item)
+        .where(
+          (s) => !RegExp(
+            r'^(ДОСТАВКА|САМОВЫВОЗ|\[TEST|Квартира:|Подъезд:|Этаж:|Доставка:|Курьеру:)',
+            caseSensitive: false,
+          ).hasMatch(s),
+        )
+        .map((s) => TicketLine.legacy(_staffReadableOrderLine(s)))
+        .toList();
   }
 
-  Widget _recipeLine(TicketLine line) => QueuePortion(line:line);
+  Widget _recipeLine(TicketLine line) => QueuePortion(line: line);
 
   Future<int?> _chooseCourier(_PreorderItem item) async {
     final uri = Uri.parse(
@@ -1947,6 +2081,34 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
     );
   }
 
+  // FLOWRU V4 preorder payment pilot
+  bool _v4OfflineDelivery(_PreorderItem item) =>
+      item.establishmentId == 2 &&
+      item.isDelivery &&
+      item.details['offline_settlement'] is Map;
+
+  String? _v4PaymentSummary(_PreorderItem item) {
+    if (!_v4OfflineDelivery(item)) return null;
+    final s = item.details['offline_settlement'] as Map;
+    final method = s['method'];
+    if (method != 'cash' && method != 'terminal')
+      return 'Способ оплаты не определён';
+    String money(dynamic value) =>
+        value is num ? '${(value / 100).toStringAsFixed(2)} ₽' : '—';
+    final parts = <String>[
+      method == 'terminal' ? 'Терминал курьера' : 'Наличными курьеру',
+      if (s['collected'] == true)
+        'Оплата подтверждена'
+      else if (item.status == 'cancelled' || item.status == 'expired')
+        'Заказ закрыт'
+      else
+        'К получению: ${money(s['amount_kopeks'])}',
+      if (method == 'cash' && s['tendered_kopeks'] != null)
+        'Купюра: ${money(s['tendered_kopeks'])} · Сдача: ${money(s['change_kopeks'])}',
+    ];
+    return parts.join(' · ');
+  }
+
   Future<void> _changeCourier(_PreorderItem item) async {
     if (_updating) return;
     try {
@@ -1954,7 +2116,9 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
       if (courier == null || !mounted) return;
       setState(() => _updating = true);
       final uri = Uri.parse(
-        '${AppConfig.baseUrl}/api/v1/staff/deliveries/${item.details['payment_id']}/assign',
+        _v4OfflineDelivery(item)
+            ? '${AppConfig.baseUrl}/api/v1/staff/offline-deliveries/${item.details['payment_id']}/assign'
+            : '${AppConfig.baseUrl}/api/v1/staff/deliveries/${item.details['payment_id']}/assign',
       );
       var response = await http.post(
         uri,
@@ -1987,6 +2151,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
     final comment = _flowOrderComment(item)?.trim();
     final data = item.details;
     final payment = staffOrderPaymentDisplay(data);
+    final v4Payment = _v4PaymentSummary(item);
     final points = num.tryParse('${data['redeem_points']}')?.toInt() ?? 0;
     final discount = num.tryParse('${data['discount_kopeks']}');
     final paymentInk = payment.confirmed ? const Color(0xff126354) : _soft;
@@ -2113,7 +2278,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Text(
-                                        payment.label,
+                                        v4Payment ?? payment.label,
                                         style: TextStyle(
                                           color: paymentInk,
                                           fontWeight: FontWeight.w700,
@@ -2273,14 +2438,21 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
         ? 'Готов · ожидает курьера'
         : _statusText(item.status);
     final stage = QueueStage.values.firstWhere((s) => s.code == item.status);
-    return QueueTicket(
+    final v4Payment = _v4PaymentSummary(item);
+    final ticket = QueueTicket(
       id: item.id,
       stage: stage,
       state: state,
       channel: delivery ? 'Доставка' : 'Самовывоз',
-      slot: deadline == null ? item.pickupLabel : TimeOfDay.fromDateTime(deadline).format(context),
+      slot: deadline == null
+          ? item.pickupLabel
+          : TimeOfDay.fromDateTime(deadline).format(context),
       cookingDeadline: d['time_offer'] is Map ? null : deadline,
-      timing: timing ?? (item.status == 'in_work' && deadline == null ? 'Время готовности не задано' : null),
+      timing:
+          timing ??
+          (item.status == 'in_work' && deadline == null
+              ? 'Время готовности не задано'
+              : null),
       total: item.amountTotal == null ? null : _staffMoney(item.amountTotal),
       lines: _composition(item),
       details: () => _showOrderDetails(item),
@@ -2302,6 +2474,20 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
             },
       cancelLabel: item.status == 'new' ? 'Отказать' : 'Отменить',
       cancel: _updating ? null : () => _cancelPreorderWithReason(item),
+    );
+    if (v4Payment == null) return ticket;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+          child: Text(
+            v4Payment,
+            style: const TextStyle(color: _ink, fontWeight: FontWeight.w600),
+          ),
+        ),
+        ticket,
+      ],
     );
   }
 
@@ -2566,7 +2752,9 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
           children: [
             Expanded(
               child: Text(
-                _catalogStopOnly ? 'В стопе' : _catalogCategory == '__all__'
+                _catalogStopOnly
+                    ? 'В стопе'
+                    : _catalogCategory == '__all__'
                     ? 'Все позиции'
                     : _catalogCategory,
                 style: const TextStyle(
@@ -2747,12 +2935,18 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
         for (final stopped in [false, true])
           ChoiceChip(
             selected: _catalogStopOnly == stopped,
-            selectedColor: stopped ? const Color(0xffFFE7EB) : const Color(0xffDBF6FF),
+            selectedColor: stopped
+                ? const Color(0xffFFE7EB)
+                : const Color(0xffDBF6FF),
             labelStyle: TextStyle(
-              color: stopped ? const Color(0xff9C2143) : const Color(0xff114B76),
+              color: stopped
+                  ? const Color(0xff9C2143)
+                  : const Color(0xff114B76),
               fontWeight: FontWeight.w700,
             ),
-            checkmarkColor: stopped ? const Color(0xff9C2143) : const Color(0xff114B76),
+            checkmarkColor: stopped
+                ? const Color(0xff9C2143)
+                : const Color(0xff114B76),
             shape: const StadiumBorder(),
             side: const BorderSide(color: Colors.white),
             backgroundColor: Colors.white,
@@ -2771,13 +2965,50 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
     final updating = _catalogUpdatingIds.contains(item.id);
     final available = item.isAvailable;
 
-
-    return Padding(padding:const EdgeInsets.only(bottom:6),child:StaffSurface(tone:available?StaffTone.available:StaffTone.stopped,child:Padding(padding:const EdgeInsets.symmetric(horizontal:14,vertical:10),
-      child:Row(children:[Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text(item.name,style:const TextStyle(color:queueInk,fontSize:17,fontWeight:FontWeight.w600)),
-        Text(available?'В наличии':'Стоп-лист',style:TextStyle(color:available?const Color(0xff226454):const Color(0xffA82442)))])),
-        if(updating)const CupertinoActivityIndicator(),CupertinoSwitch(value:available,activeTrackColor:const Color(0xff008B83),
-          onChanged:updating?null:(value)=>_setCatalogAvailability(item,value))]))));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: StaffSurface(
+        tone: available ? StaffTone.available : StaffTone.stopped,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.name,
+                      style: const TextStyle(
+                        color: queueInk,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      available ? 'В наличии' : 'Стоп-лист',
+                      style: TextStyle(
+                        color: available
+                            ? const Color(0xff226454)
+                            : const Color(0xffA82442),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (updating) const CupertinoActivityIndicator(),
+              CupertinoSwitch(
+                value: available,
+                activeTrackColor: const Color(0xff008B83),
+                onChanged: updating
+                    ? null
+                    : (value) => _setCatalogAvailability(item, value),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _availabilityErrorCard({bool compact = false}) {
@@ -2892,235 +3123,245 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
           ),
         ),
         child: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        tooltip: 'Назад',
-                        onPressed: () => Navigator.of(context).maybePop(),
-                        icon: const Icon(Icons.arrow_back_rounded),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          widget.establishmentName,
-                          style: const TextStyle(
-                            color: Color(0xff586059),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Обновить',
-                        onPressed: refresh,
-                        icon: const Icon(Icons.refresh_rounded),
-                      ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
-                  child: Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 9,
-                    runSpacing: 4,
-                    children: [
-                      for (final entry in [
-                        (
-                          label: 'Заказы',
-                          icon: Icons.receipt_long_outlined,
-                          selected: !inventory && !history,
-                          index: 0,
-                        ),
-                        (
-                          label: 'История',
-                          icon: Icons.history_rounded,
-                          selected: history,
-                          index: 1,
-                        ),
-                        (
-                          label: 'Наличие',
-                          icon: Icons.inventory_2_outlined,
-                          selected: inventory,
-                          index: 2,
-                        ),
-                      ])
-                        TextButton.icon(
-                          onPressed: () {
-                            setState(
-                              () => _filter = entry.index == 1
-                                  ? QueueStage.issued
-                                  : null,
-                            );
-                            _selectPreorderSection(entry.index == 2 ? 1 : 0);
-                          },
-                          icon: Icon(entry.icon, size: 16),
-                          label: Text(entry.label),
-                          style: TextButton.styleFrom(
-                            backgroundColor: entry.selected
-                                ? const Color(0xffEEF0F8)
-                                : Colors.transparent,
-                            foregroundColor: entry.selected
-                                ? const Color(0xff344578)
-                                : const Color(0xff535969),
-                            minimumSize: const Size(0, 44),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1, color: Color(0xffE1E5DD)),
-                Expanded(
-                  child: RefreshIndicator(
-                    onRefresh: refresh,
-                    child: ListView(
-                      key: ValueKey(title),
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(20, 22, 20, 36),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                    child: Row(
                       children: [
-                        Text(
-                          title,
-                          style: const TextStyle(
-                            color: Color(0xff252721),
-                            fontSize: 34,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -1.2,
-                          ),
+                        IconButton(
+                          tooltip: 'Назад',
+                          onPressed: () => Navigator.of(context).maybePop(),
+                          icon: const Icon(Icons.arrow_back_rounded),
                         ),
-                        if (!inventory && _pollFailed && _error == null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Wrap(
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 8,
-                              children: [
-                                Text(
-                                  _items.isEmpty
-                                      ? 'Очередь недоступна'
-                                      : 'Показаны последние загруженные заказы',
-                                  style: const TextStyle(color: Color(0xff785228)),
-                                ),
-                                TextButton(onPressed: () => _load(), child: const Text('Обновить')),
-                              ],
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            widget.establishmentName,
+                            style: const TextStyle(
+                              color: Color(0xff586059),
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                        if (!inventory && !history) ...[
-                          const SizedBox(height: 12),
-                          Wrap(
-                            alignment: WrapAlignment.center,
-                            spacing: 7,
-                            runSpacing: 5,
-                            children: [
-                              for (final entry in sections.entries)
-                                ChoiceChip(
-                                  showCheckmark: false,
-                                  shape: const StadiumBorder(),
-                                  side: BorderSide(
-                                    color: queueStageColor(entry.key)
-                                        .withValues(
-                                          alpha: _filter == entry.key
-                                              ? .45
-                                              : .13,
-                                        ),
-                                  ),
-                                  backgroundColor: queueStageColor(entry.key)
-                                      .withValues(alpha: .055),
-                                  selectedColor: queueStageColor(entry.key)
-                                      .withValues(alpha: .14),
-                                  labelStyle: TextStyle(
-                                    color: queueStageColor(entry.key),
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                  selected: _filter == entry.key,
-                                  avatar: Icon(
-                                    entry.key.icon,
-                                    size: 16,
-                                    color: queueStageColor(entry.key),
-                                  ),
-                                  label: Text(
-                                    '${entry.value} · ${orders[entry.key]!.length}',
-                                  ),
-                                  onSelected: (selected) => setState(
-                                    () => _filter = selected ? entry.key : null,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ],
-                        const SizedBox(height: 14),
-                        if (inventory)
-                          ..._availabilityContent()
-                        else if (_loading)
-                          const Center(child: CupertinoActivityIndicator())
-                        else ...[
-                          _errorBanner(),
-                          if (history) ...[
-                            if (_doneItems.isEmpty)
-                              const Text('История пока пуста'),
-                            for (final item in _doneItems)
-                              QueueHistory(
-                                id: item.id,
-                                status: item.status,
-                                label: _statusText(item.status),
-                                name: item.clientName,
-                                amount: _staffMoney(item.amountTotal),
-                                onTap: () => _showOrderDetails(item),
-                              ),
-                          ] else ...[
-                            if (activeCount == 0 && _error == null && !_pollFailed)
-                              const Text('Активных заказов пока нет')
-                            else if (_filter != null &&
-                                orders[_filter]?.isEmpty == true)
-                              const Text('В этой очереди пока нет заказов'),
-                            for (final entry in sections.entries)
-                              if ((_filter == null || _filter == entry.key) &&
-                                  orders[entry.key]!.isNotEmpty) ...[
-                                Padding(
-                                  padding: const EdgeInsets.only(
-                                    top: 8,
-                                    bottom: 10,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        entry.key.icon,
-                                        size: 20,
-                                        color: const Color(0xff414437),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          '${entry.value} · ${orders[entry.key]!.length}',
-                                          style: TextStyle(
-                                            color: const Color(0xff414437),
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.w800,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                _ordersList(orders[entry.key]!),
-                              ],
-                          ],
-                        ],
+                        ),
+                        IconButton(
+                          tooltip: 'Обновить',
+                          onPressed: refresh,
+                          icon: const Icon(Icons.refresh_rounded),
+                        ),
                       ],
                     ),
                   ),
-                ),
-              ],
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 9,
+                      runSpacing: 4,
+                      children: [
+                        for (final entry in [
+                          (
+                            label: 'Заказы',
+                            icon: Icons.receipt_long_outlined,
+                            selected: !inventory && !history,
+                            index: 0,
+                          ),
+                          (
+                            label: 'История',
+                            icon: Icons.history_rounded,
+                            selected: history,
+                            index: 1,
+                          ),
+                          (
+                            label: 'Наличие',
+                            icon: Icons.inventory_2_outlined,
+                            selected: inventory,
+                            index: 2,
+                          ),
+                        ])
+                          TextButton.icon(
+                            onPressed: () {
+                              setState(
+                                () => _filter = entry.index == 1
+                                    ? QueueStage.issued
+                                    : null,
+                              );
+                              _selectPreorderSection(entry.index == 2 ? 1 : 0);
+                            },
+                            icon: Icon(entry.icon, size: 16),
+                            label: Text(entry.label),
+                            style: TextButton.styleFrom(
+                              backgroundColor: entry.selected
+                                  ? const Color(0xffEEF0F8)
+                                  : Colors.transparent,
+                              foregroundColor: entry.selected
+                                  ? const Color(0xff344578)
+                                  : const Color(0xff535969),
+                              minimumSize: const Size(0, 44),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1, color: Color(0xffE1E5DD)),
+                  Expanded(
+                    child: RefreshIndicator(
+                      onRefresh: refresh,
+                      child: ListView(
+                        key: ValueKey(title),
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(20, 22, 20, 36),
+                        children: [
+                          Text(
+                            title,
+                            style: const TextStyle(
+                              color: Color(0xff252721),
+                              fontSize: 34,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -1.2,
+                            ),
+                          ),
+                          if (!inventory && _pollFailed && _error == null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Wrap(
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                children: [
+                                  Text(
+                                    _items.isEmpty
+                                        ? 'Очередь недоступна'
+                                        : 'Показаны последние загруженные заказы',
+                                    style: const TextStyle(
+                                      color: Color(0xff785228),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => _load(),
+                                    child: const Text('Обновить'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          if (!inventory && !history) ...[
+                            const SizedBox(height: 12),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              spacing: 7,
+                              runSpacing: 5,
+                              children: [
+                                for (final entry in sections.entries)
+                                  ChoiceChip(
+                                    showCheckmark: false,
+                                    shape: const StadiumBorder(),
+                                    side: BorderSide(
+                                      color: queueStageColor(entry.key)
+                                          .withValues(
+                                            alpha: _filter == entry.key
+                                                ? .45
+                                                : .13,
+                                          ),
+                                    ),
+                                    backgroundColor: queueStageColor(
+                                      entry.key,
+                                    ).withValues(alpha: .055),
+                                    selectedColor: queueStageColor(
+                                      entry.key,
+                                    ).withValues(alpha: .14),
+                                    labelStyle: TextStyle(
+                                      color: queueStageColor(entry.key),
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                    selected: _filter == entry.key,
+                                    avatar: Icon(
+                                      entry.key.icon,
+                                      size: 16,
+                                      color: queueStageColor(entry.key),
+                                    ),
+                                    label: Text(
+                                      '${entry.value} · ${orders[entry.key]!.length}',
+                                    ),
+                                    onSelected: (selected) => setState(
+                                      () =>
+                                          _filter = selected ? entry.key : null,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                          const SizedBox(height: 14),
+                          if (inventory)
+                            ..._availabilityContent()
+                          else if (_loading)
+                            const Center(child: CupertinoActivityIndicator())
+                          else ...[
+                            _errorBanner(),
+                            if (history) ...[
+                              if (_doneItems.isEmpty)
+                                const Text('История пока пуста'),
+                              for (final item in _doneItems)
+                                QueueHistory(
+                                  id: item.id,
+                                  status: item.status,
+                                  label: _statusText(item.status),
+                                  name: item.clientName,
+                                  amount: _staffMoney(item.amountTotal),
+                                  onTap: () => _showOrderDetails(item),
+                                ),
+                            ] else ...[
+                              if (activeCount == 0 &&
+                                  _error == null &&
+                                  !_pollFailed)
+                                const Text('Активных заказов пока нет')
+                              else if (_filter != null &&
+                                  orders[_filter]?.isEmpty == true)
+                                const Text('В этой очереди пока нет заказов'),
+                              for (final entry in sections.entries)
+                                if ((_filter == null || _filter == entry.key) &&
+                                    orders[entry.key]!.isNotEmpty) ...[
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      top: 8,
+                                      bottom: 10,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          entry.key.icon,
+                                          size: 20,
+                                          color: const Color(0xff414437),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            '${entry.value} · ${orders[entry.key]!.length}',
+                                            style: TextStyle(
+                                              color: const Color(0xff414437),
+                                              fontSize: 18,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  _ordersList(orders[entry.key]!),
+                                ],
+                            ],
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-      ),
       ),
     );
   }

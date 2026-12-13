@@ -2,7 +2,7 @@ name: flowru_business
 description: "Flowru Business"
 publish_to: 'none'
 
-version: 1.4.4+82
+version: 1.4.5+83
 environment:
   sdk: ^3.11.4
 
