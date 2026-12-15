@@ -759,7 +759,10 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
     return null;
   }
 
-  Future<void> _acceptWithPrepareTime(_PreorderItem item) async {
+  Future<void> _acceptWithPrepareTime(
+    _PreorderItem item, {
+    bool resend = false,
+  }) async {
     if (_updating || _choosingPrepareTime) return;
     _choosingPrepareTime = true;
     StaffPreparationChoice? chosen;
@@ -811,6 +814,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
         prepareMinutes: chosen.minutes,
         acceptClientTime: chosen.acceptClientTime,
         courierId: courier,
+        resendTimeOffer: resend,
       );
   }
 
@@ -889,6 +893,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
     String? staffComment,
     int? prepareMinutes,
     bool acceptClientTime = false,
+    bool resendTimeOffer = false,
     int? courierId,
     Map<String, dynamic>? handoff,
   }) async {
@@ -915,6 +920,7 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
       final payload = <String, dynamic>{'status': status, ...?handoff};
       if (prepareMinutes != null) payload['prepare_minutes'] = prepareMinutes;
       if (acceptClientTime) payload['accept_client_time'] = true;
+      if (resendTimeOffer) payload['resend_time_offer'] = true;
       if (courierId != null) payload['courier_id'] = courierId;
 
       if (staffComment != null && staffComment.trim().isNotEmpty) {
@@ -2431,13 +2437,15 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
         ? (d['courier_id'] == null ? 'Назначить курьера' : 'Сменить курьера')
         : 'Выдать';
     final state = d['time_offer'] is Map
-        ? 'Ждём подтверждения клиента'
+        ? 'Ожидает подтверждения клиента'
         : onWay
         ? 'У курьера · в пути'
         : delivery && item.status == 'ready'
         ? 'Готов · ожидает курьера'
         : _statusText(item.status);
-    final stage = QueueStage.values.firstWhere((s) => s.code == item.status);
+    final stage = d['time_offer'] is Map
+        ? QueueStage.waiting
+        : QueueStage.values.firstWhere((s) => s.code == item.status);
     final v4Payment = _v4PaymentSummary(item);
     final ticket = QueueTicket(
       id: item.id,
@@ -2475,17 +2483,26 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
       cancelLabel: item.status == 'new' ? 'Отказать' : 'Отменить',
       cancel: _updating ? null : () => _cancelPreorderWithReason(item),
     );
-    if (v4Payment == null) return ticket;
+    if (v4Payment == null && d['time_offer'] is! Map) return ticket;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-          child: Text(
-            v4Payment,
-            style: const TextStyle(color: _ink, fontWeight: FontWeight.w600),
+        if (d['time_offer'] is Map)
+          TextButton.icon(
+            onPressed: _updating
+                ? null
+                : () => _acceptWithPrepareTime(item, resend: true),
+            icon: const Icon(Icons.notifications_active_outlined),
+            label: const Text('Повторно предложить время'),
           ),
-        ),
+        if (v4Payment != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            child: Text(
+              v4Payment,
+              style: const TextStyle(color: _ink, fontWeight: FontWeight.w600),
+            ),
+          ),
         ticket,
       ],
     );
@@ -3094,12 +3111,21 @@ class _StaffPreordersScreenState extends State<StaffPreordersScreen> {
     final history = !inventory && _filter == QueueStage.issued;
     final sections = {
       QueueStage.fresh: 'Новые',
+      QueueStage.waiting: 'Ожидают клиента',
       QueueStage.work: 'Готовятся',
       QueueStage.ready: 'Готовые',
     };
     final orders = {
       for (final stage in sections.keys)
-        stage: _activeItems.where((item) => item.status == stage.code).toList(),
+        stage: _activeItems
+            .where(
+              (item) =>
+                  (item.status == 'new' && item.details['time_offer'] is Map
+                      ? 'awaiting_customer'
+                      : item.status) ==
+                  stage.code,
+            )
+            .toList(),
     };
     final activeCount = orders.values.fold(
       0,

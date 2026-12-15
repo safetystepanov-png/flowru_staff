@@ -14,6 +14,12 @@ enum QueueStage {
     Color(0xffA92E60),
     Icons.notifications_active_outlined,
   ),
+  waiting(
+    'awaiting_customer',
+    'Ожидает клиента',
+    Color(0xffB7791F),
+    Icons.hourglass_top_rounded,
+  ),
   work('in_work', 'Готовится', Color(0xff6341AD), Icons.local_cafe_outlined),
   ready('ready', 'Готов', Color(0xff00666F), Icons.shopping_bag_outlined),
   issued('completed', 'Выдан', Color(0xff505B70), Icons.done_all_rounded);
@@ -71,6 +77,7 @@ class QueueRail extends StatelessWidget {
         children: [
           tab('Все статусы', null),
           tab('Новые', QueueStage.fresh),
+          tab('Ожидают клиента', QueueStage.waiting),
           tab('Готовятся', QueueStage.work),
           tab('Готовы', QueueStage.ready),
           tab('Выдан', QueueStage.issued),
@@ -450,6 +457,7 @@ class _OrderMenuLabel extends StatelessWidget {
 }
 
 Color queueStageColor(QueueStage stage) => switch (stage) {
+  QueueStage.waiting => const Color(0xffB7791F),
   QueueStage.fresh => const Color(0xffCD182F),
   QueueStage.work => const Color(0xff555E6E),
   QueueStage.ready => const Color(0xff008247),

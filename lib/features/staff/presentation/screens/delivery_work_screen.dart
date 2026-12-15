@@ -689,7 +689,7 @@ class _DeliveryWorkScreenState extends State<DeliveryWorkScreen>
                 color: futureInk,
               ),
               title: Text(
-                'Состав · ${items.length} поз.',
+                'Состав · ${flowruPositionCount(items.length)}',
                 style: const TextStyle(
                   color: futureInk,
                   fontSize: 14,
@@ -1580,4 +1580,16 @@ class _StaffDrinkPageState extends State<_StaffDrinkPage> {
       ),
     );
   }
+}
+
+String flowruPositionCount(int n) {
+  final a = n % 100;
+  final b = n % 10;
+  return '$n ${a >= 11 && a <= 14
+      ? 'позиций'
+      : b == 1
+      ? 'позиция'
+      : b >= 2 && b <= 4
+      ? 'позиции'
+      : 'позиций'}';
 }
